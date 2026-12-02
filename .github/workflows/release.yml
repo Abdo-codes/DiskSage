@@ -165,10 +165,17 @@ jobs:
           sha_file="dist/DiskSage-$RELEASE_VERSION.zip.sha256"
           cask_file="dist/Casks/disksage.rb"
 
+          existing_tag_sha="$(git ls-remote origin "refs/tags/${RELEASE_TAG}^{}" "refs/tags/${RELEASE_TAG}" | tail -n 1 | awk '{print $1}')"
+          if [[ -n "$existing_tag_sha" && "$existing_tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $RELEASE_TAG already points to $existing_tag_sha, not checked-out commit $GITHUB_SHA"
+            exit 1
+          fi
+
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$zip_file" "$sha_file" "$cask_file" --clobber
           else
             gh release create "$RELEASE_TAG" "$zip_file" "$sha_file" "$cask_file" \
+              --target "$GITHUB_SHA" \
               --title "DiskSage $RELEASE_VERSION" \
               --generate-notes
           fi
