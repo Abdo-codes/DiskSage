@@ -28,9 +28,11 @@ jobs:
         run: swift build -Xswiftc -DMAC_APP_STORE
       - name: Verify Homebrew release scripts
         run: |
-          bash -n Scripts/build-app.sh Scripts/render-homebrew-cask.sh Scripts/package-release.sh
+          bash -n Scripts/build-app.sh Scripts/build-mas.sh Scripts/bump-version.sh Scripts/render-homebrew-cask.sh Scripts/package-release.sh
+          ./Scripts/bump-version.sh --help >/dev/null
           version=$(tr -d '[:space:]' < VERSION)
           tmp_cask=$(mktemp "${TMPDIR:-/tmp}/disksage-cask-XXXXXX.rb")
           trap 'rm -f "$tmp_cask"' EXIT
           ./Scripts/render-homebrew-cask.sh "$version" 0000000000000000000000000000000000000000000000000000000000000000 "$tmp_cask"
+          grep -q 'depends_on macos: :sonoma' "$tmp_cask"
           ruby -c "$tmp_cask"
