@@ -4,6 +4,16 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, sign, notarize, and verify tap auth without publishing"
+        type: boolean
+        default: true
+      tag:
+        description: "Release tag (defaults to v<VERSION>)"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -16,8 +26,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify tag matches VERSION
-        run: test "${GITHUB_REF_NAME#v}" = "$(tr -d '[:space:]' < VERSION)"
+      - name: Resolve release parameters
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            dry_run="${INPUT_DRY_RUN:-true}"
+            tag="$(printf '%s' "$INPUT_TAG" | tr -d '[:space:]')"
+            if [[ -z "$tag" ]]; then
+              tag="v${version}"
+            fi
+          else
+            dry_run="false"
+            tag="$GITHUB_REF_NAME"
+          fi
+
+          if [[ "$tag" != v* || "${tag#v}" != "$version" ]]; then
+            echo "::error::Release tag ($tag) must match v<VERSION> (v$version)"
+            exit 1
+          fi
+
+          {
+            echo "RELEASE_TAG=$tag"
+            echo "RELEASE_VERSION=$version"
+            echo "DRY_RUN=$dry_run"
+          } >> "$GITHUB_ENV"
 
       - name: Show Xcode and Swift versions
         run: |
@@ -31,20 +66,33 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
         run: |
           missing=0
-          for name in \
-            MACOS_CERTIFICATE_P12 \
-            MACOS_CERTIFICATE_PASSWORD \
-            APPLE_ID \
-            APPLE_TEAM_ID \
-            APPLE_APP_SPECIFIC_PASSWORD
-          do
+          for name in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "::error::$name is required for signed Homebrew releases"
               missing=1
             fi
           done
+
+          has_asc=0
+          if [[ -n "$ASC_KEY_ID" && -n "$ASC_ISSUER_ID" && -n "$ASC_PRIVATE_KEY_P8" ]]; then
+            has_asc=1
+          fi
+
+          has_apple_id=0
+          if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+            has_apple_id=1
+          fi
+
+          if [[ "$has_asc" != "1" && "$has_apple_id" != "1" ]]; then
+            echo "::error::Provide either (ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY_P8) or (APPLE_ID, APPLE_TEAM_ID, APPLE_APP_SPECIFIC_PASSWORD) for notarization"
+            missing=1
+          fi
+
           exit "$missing"
 
       - name: Test
@@ -60,7 +108,7 @@ jobs:
           keychain_path="$RUNNER_TEMP/app-signing.keychain-db"
           keychain_password="$(uuidgen)"
 
-          printf "%s" "$MACOS_CERTIFICATE_P12" | base64 -D -o "$certificate_path"
+          printf "%s" "$MACOS_CERTIFICATE_P12" | tr -d '[:space:]' | base64 -D -o "$certificate_path"
           security create-keychain -p "$keychain_password" "$keychain_path"
           security set-keychain-settings -lut 21600 "$keychain_path"
           security unlock-keychain -p "$keychain_password" "$keychain_path"
@@ -70,7 +118,18 @@ jobs:
             -t cert \
             -f pkcs12 \
             -k "$keychain_path"
-          security list-keychains -d user -s "$keychain_path"
+
+          existing_keychains=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%"${kc##*[![:space:]]}"}"
+            if [[ -n "$kc" && "$kc" != "$keychain_path" ]]; then
+              existing_keychains+=("$kc")
+            fi
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain_path" "${existing_keychains[@]}"
+
           security set-key-partition-list \
             -S apple-tool:,apple: \
             -s \
@@ -78,55 +137,82 @@ jobs:
             "$keychain_path"
           security find-identity -v -p codesigning "$keychain_path"
 
+          identity_sha1="$(security find-identity -v -p codesigning "$keychain_path" | awk '/Developer ID Application:/ { print $2; exit }')"
+          if [[ ! "$identity_sha1" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+            echo "::error::Failed to locate imported Developer ID Application signing identity in temporary keychain"
+            exit 1
+          fi
+          echo "CODE_SIGN_IDENTITY=$identity_sha1" >> "$GITHUB_ENV"
+
       - name: Build notarized universal release package
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY_P8: ${{ secrets.ASC_PRIVATE_KEY_P8 }}
           NOTARIZE: "1"
           UNIVERSAL: "1"
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          ./Scripts/package-release.sh "$version"
-
-      - name: Clean up temporary signing credentials
-        if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/app-signing.keychain-db"
+        run: ./Scripts/package-release.sh "$RELEASE_VERSION"
 
       - name: Publish GitHub release assets
+        if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          zip_file="dist/DiskSage-$version.zip"
-          sha_file="dist/DiskSage-$version.zip.sha256"
+          zip_file="dist/DiskSage-$RELEASE_VERSION.zip"
+          sha_file="dist/DiskSage-$RELEASE_VERSION.zip.sha256"
           cask_file="dist/Casks/disksage.rb"
 
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$zip_file" "$sha_file" "$cask_file" --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$zip_file" "$sha_file" "$cask_file" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$zip_file" "$sha_file" "$cask_file" \
-              --title "DiskSage $version" \
+            gh release create "$RELEASE_TAG" "$zip_file" "$sha_file" "$cask_file" \
+              --title "DiskSage $RELEASE_VERSION" \
               --generate-notes
           fi
 
       - name: Update Homebrew tap
         env:
           HOMEBREW_TAP_REPOSITORY: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          if [[ -z "$HOMEBREW_TAP_REPOSITORY" || ( -z "$HOMEBREW_TAP_DEPLOY_KEY" && -z "$HOMEBREW_TAP_TOKEN" ) ]]; then
+            echo "Skipping tap update. Set HOMEBREW_TAP_REPOSITORY and either HOMEBREW_TAP_DEPLOY_KEY or HOMEBREW_TAP_TOKEN to enable it."
+            exit 0
+          fi
 
-          if [[ -z "$HOMEBREW_TAP_REPOSITORY" || -z "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo "Skipping tap update. Set HOMEBREW_TAP_REPOSITORY and HOMEBREW_TAP_TOKEN to enable it."
+          if [[ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]]; then
+            deploy_key="$RUNNER_TEMP/homebrew-tap-deploy-key"
+            known_hosts="$RUNNER_TEMP/known_hosts"
+            if [[ "$HOMEBREW_TAP_DEPLOY_KEY" == *"BEGIN "* ]]; then
+              printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$deploy_key"
+            else
+              printf '%s' "$HOMEBREW_TAP_DEPLOY_KEY" | tr -d '[:space:]' | base64 -D -o "$deploy_key"
+            fi
+            cat <<'HOSTS' > "$known_hosts"
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          HOSTS
+            chmod 600 "$deploy_key" "$known_hosts"
+            export GIT_SSH_COMMAND="ssh -i \"$deploy_key\" -o IdentitiesOnly=yes -o UserKnownHostsFile=\"$known_hosts\" -o StrictHostKeyChecking=yes"
+            tap_remote="git@github.com:${HOMEBREW_TAP_REPOSITORY}.git"
+            tap_auth_mode="deploy-key"
+          else
+            tap_remote="https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPOSITORY}.git"
+            tap_auth_mode="token"
+          fi
+
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            git ls-remote "$tap_remote" HEAD >/dev/null
+            echo "Verified Homebrew tap authentication for $HOMEBREW_TAP_REPOSITORY ($tap_auth_mode)."
             exit 0
           fi
 
           tap_dir="$(mktemp -d)"
           trap 'rm -rf "$tap_dir"' EXIT
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPOSITORY}.git" "$tap_dir"
+          git clone "$tap_remote" "$tap_dir"
           mkdir -p "$tap_dir/Casks"
           cp dist/Casks/disksage.rb "$tap_dir/Casks/disksage.rb"
 
@@ -140,5 +226,14 @@ jobs:
           fi
 
           git add Casks/disksage.rb
-          git commit -m "Update DiskSage to $version"
+          git commit -m "Update DiskSage to $RELEASE_VERSION"
           git push
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" \
+                "$RUNNER_TEMP/app-signing.keychain-db" \
+                "$RUNNER_TEMP/homebrew-tap-deploy-key" \
+                "$RUNNER_TEMP/known_hosts"

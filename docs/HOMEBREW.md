@@ -40,32 +40,41 @@ The `Release` GitHub Actions workflow expects these secrets on
 
 - `MACOS_CERTIFICATE_P12`: base64-encoded Developer ID Application `.p12`
 - `MACOS_CERTIFICATE_PASSWORD`: password for the `.p12`
-- `APPLE_ID`: Apple ID for `notarytool`
-- `APPLE_TEAM_ID`: Apple Developer team ID (`85R85ZNGEX`)
-- `APPLE_APP_SPECIFIC_PASSWORD`: app-specific password for notarization
-- `HOMEBREW_TAP_TOKEN`: token with contents write access to `Abdo-codes/homebrew-tap`
+- Notarization credentials (either Apple ID or App Store Connect API key):
+  - Apple ID mode: `APPLE_ID`, `APPLE_TEAM_ID` (`85R85ZNGEX`), and `APPLE_APP_SPECIFIC_PASSWORD`
+  - API key mode: `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_PRIVATE_KEY_P8`
+- Tap push access (either SSH deploy key or PAT):
+  - `HOMEBREW_TAP_DEPLOY_KEY`: write-scoped SSH deploy key for `Abdo-codes/homebrew-tap` (preferred)
+  - `HOMEBREW_TAP_TOKEN`: optional fallback token with contents write access to `Abdo-codes/homebrew-tap`
 
 Configure this repository variable on `Abdo-codes/DiskSage`:
 
 - `HOMEBREW_TAP_REPOSITORY`: `Abdo-codes/homebrew-tap`
 
-If `HOMEBREW_TAP_REPOSITORY` or `HOMEBREW_TAP_TOKEN` is missing, the release
-workflow still publishes the ZIP, checksum, and cask to the GitHub Release and
-skips pushing to the tap.
+If `HOMEBREW_TAP_REPOSITORY` or both tap auth secrets (`HOMEBREW_TAP_DEPLOY_KEY`
+and `HOMEBREW_TAP_TOKEN`) are missing, the release workflow still publishes the
+ZIP, checksum, and cask to the GitHub Release and skips pushing to the tap.
 
 ## Release flow
 
-1. Ensure `VERSION` and `project.yml` (`MARKETING_VERSION`) match the release version.
-2. Tag and push:
+1. Bump `VERSION` and `project.yml` (`MARKETING_VERSION`, optional `CURRENT_PROJECT_VERSION`):
 
    ```sh
-   git tag v<version>
+   ./Scripts/bump-version.sh <version> [build-number]
+   ```
+
+2. Merge the release prep PR to `main`, then tag and push:
+
+   ```sh
+   git tag v<version> origin/main
    git push origin v<version>
    ```
 
 3. The `Release` workflow publishes `DiskSage-<version>.zip`,
    `DiskSage-<version>.zip.sha256`, and `disksage.rb`, and updates
-   `Casks/disksage.rb` in `Abdo-codes/homebrew-tap`.
+   `Casks/disksage.rb` in `Abdo-codes/homebrew-tap`. You can also verify signing,
+   notarization, and tap authentication without publishing via
+   `gh workflow run release.yml -f dry_run=true`.
 4. Verify the tap:
 
    ```sh
