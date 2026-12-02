@@ -5,7 +5,9 @@ import Foundation
 struct CleanupActivity: Sendable {
     var paths: Set<String>
     var commands: Set<String> = []
+    var isSandboxed: Bool = false
     static let idle = Self(paths: [])
+    private static let xcodeBuildCommands: Set<String> = ["Xcode", "xcodebuild", "sourcekit-lsp", "swift-build", "swift-package"]
 
     static func capture() throws -> Self {
         #if MAC_APP_STORE
@@ -44,7 +46,7 @@ struct CleanupActivity: Sendable {
                 commands.insert(app)
                 addMappedCommands(forNameOrBundle: app, into: &commands)
             }
-            return Self(paths: [], commands: commands)
+            return Self(paths: [], commands: commands, isSandboxed: true)
         }
         for app in NSWorkspace.shared.runningApplications {
             if let name = app.localizedName, !name.isEmpty {
@@ -59,13 +61,14 @@ struct CleanupActivity: Sendable {
                 addMappedCommands(forNameOrBundle: bundleID, into: &commands)
             }
         }
-        return Self(paths: [], commands: commands)
+        return Self(paths: [], commands: commands, isSandboxed: true)
     }
 
     private static func addMappedCommands(forNameOrBundle identifier: String, into commands: inout Set<String>) {
-        switch identifier.lowercased() {
+        let lowered = identifier.lowercased()
+        switch lowered {
         case "com.apple.dt.xcode", "xcode":
-            commands.formUnion(["Xcode", "xcodebuild", "sourcekit-lsp", "swift-build", "swift-package"])
+            commands.formUnion(xcodeBuildCommands)
         case "com.apple.iphonesimulator", "simulator":
             commands.insert("Simulator")
         case "com.microsoft.vscode", "visual studio code", "electron", "code":
@@ -83,13 +86,19 @@ struct CleanupActivity: Sendable {
         case "com.postmanlabs.mac", "postman":
             commands.insert("Postman")
         default:
-            break
+            if lowered.hasPrefix("com.apple.dt.xcode") || lowered.hasPrefix("xcode-") {
+                commands.formUnion(xcodeBuildCommands)
+            }
         }
     }
 
     func contains(_ root: URL, rule: GeneratedCleanupRule? = nil) -> Bool {
         let path = CleanupPath.fileURL(root).path
         if paths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) { return true }
+        if isSandboxed, !commands.isDisjoint(with: Self.xcodeBuildCommands) {
+            if rule == .buildArtifacts || rule == .swiftPMArchives { return true }
+            if rule == nil, Self.isXcodeOrSwiftBuildPath(root) { return true }
+        }
         if rule == .goBuild || rule == .goDownloads {
             return !commands.isDisjoint(with: ["go", "compile", "link", "gopls"])
         }
@@ -101,6 +110,32 @@ struct CleanupActivity: Sendable {
             }
         }
         return false
+    }
+
+    private static func isXcodeOrSwiftBuildPath(_ url: URL) -> Bool {
+        let canonical = CleanupPath.fileURL(url)
+        let components = canonical.pathComponents.map { $0.lowercased() }
+        let containsSequence: ([String]) -> Bool = { needle in
+            guard components.count >= needle.count else { return false }
+            return (0...(components.count - needle.count)).contains { start in
+                Array(components[start..<(start + needle.count)]) == needle
+            }
+        }
+        if containsSequence(["library", "developer", "xcode"])
+            || containsSequence(["library", "caches", "org.swift.swiftpm"]) {
+            return true
+        }
+        if GeneratedCleanupScope.isBuildDirectory(canonical) {
+            return true
+        }
+        if components.contains(where: { $0 == "deriveddata" || $0 == "derived-data" || $0 == ".build" || $0.hasPrefix(".build-") }) {
+            return true
+        }
+        let lastLower = canonical.lastPathComponent.lowercased()
+        if [".xcresult", ".app", ".xcarchive"].contains(where: { lastLower.hasSuffix($0) }) {
+            return true
+        }
+        return TemporaryBuildOutput.hasSwiftPackageLayout(canonical)
     }
 
     func requireIdle(_ root: URL, rule: GeneratedCleanupRule? = nil) throws {

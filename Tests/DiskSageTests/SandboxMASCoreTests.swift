@@ -227,6 +227,7 @@ struct SandboxMASCoreTests {
 
     @Test func sandboxedActivityDetectsRunningAppsAndBrowserCaches() {
         let activity = CleanupActivity.captureSandboxed(runningApps: ["Xcode", "Visual Studio Code"])
+        #expect(activity.isSandboxed)
         #expect(activity.commands.contains("Xcode"))
         #expect(activity.commands.contains("xcodebuild"))
         #expect(activity.commands.contains("Code"))
@@ -235,6 +236,66 @@ struct SandboxMASCoreTests {
         let cursorCache = URL(fileURLWithPath: "/Users/dev/Library/Application Support/Cursor/Cache", isDirectory: true)
         #expect(activity.contains(vsCodeCache, rule: .browserCache))
         #expect(!activity.contains(cursorCache, rule: .browserCache))
+    }
+
+    @Test func sandboxedXcodeActivityProtectsBuildOutputsInScanAndDeletion() throws {
+        let root = URL(fileURLWithPath: "/private/tmp/DS-xcode-activity-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hash = "fsimadikzvgqalcrcjftffgsluzr"
+        let derivedData = root.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
+        let projectFolder = derivedData.appending(path: "MyApp-\(hash)", directoryHint: .isDirectory)
+        let intermediates = projectFolder.appending(path: "Build/Intermediates.noindex", directoryHint: .isDirectory)
+        let swiftBuild = root.appending(path: "Developer/MyApp/.build", directoryHint: .isDirectory)
+        let resultBundle = root.appending(path: "Developer/MyApp/Test.xcresult", directoryHint: .isDirectory)
+        let nodeModules = root.appending(path: "Developer/WebApp/node_modules", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: intermediates, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: swiftBuild, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: resultBundle, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: nodeModules, withIntermediateDirectories: true)
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["WorkspacePath": root.appending(path: "Developer/MyApp/MyApp.xcodeproj").path],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: projectFolder.appending(path: "info.plist"))
+        try Data(repeating: 0xAA, count: 4096).write(to: intermediates.appending(path: "a.o"))
+
+        let sandboxedXcode = CleanupActivity.captureSandboxed(runningApps: ["com.apple.dt.Xcode"])
+        #expect(sandboxedXcode.isSandboxed)
+        #expect(sandboxedXcode.commands.contains("Xcode"))
+        #expect(sandboxedXcode.commands.contains("xcodebuild"))
+        #expect(sandboxedXcode.commands.contains("swift-build"))
+        #expect(sandboxedXcode.contains(derivedData, rule: .buildArtifacts))
+        #expect(sandboxedXcode.contains(derivedData, rule: nil))
+        #expect(sandboxedXcode.contains(projectFolder, rule: nil))
+        #expect(sandboxedXcode.contains(swiftBuild, rule: .buildArtifacts))
+        #expect(sandboxedXcode.contains(swiftBuild, rule: nil))
+        #expect(sandboxedXcode.contains(resultBundle, rule: nil))
+        #expect(!sandboxedXcode.contains(nodeModules, rule: nil))
+
+        // Direct mode (non-sandboxed lsof) preserves per-path precision.
+        let nonSandboxedXcode = CleanupActivity(paths: [], commands: ["Xcode"])
+        #expect(!nonSandboxedXcode.contains(projectFolder, rule: nil))
+
+        let fourDays = Date().addingTimeInterval(4 * 86_400)
+        #expect(TemporaryBuildInspector.inspect(
+            projectFolder,
+            activity: sandboxedXcode,
+            now: fourDays,
+            home: root,
+            authorizedRoots: [derivedData]
+        ) == nil)
+
+        let candidate = try #require(TemporaryBuildInspector.inspect(
+            projectFolder,
+            activity: .idle,
+            now: fourDays,
+            home: root,
+            authorizedRoots: [derivedData]
+        ))
+        #expect(throws: FeatureFailure.self) {
+            try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: sandboxedXcode, now: fourDays, home: root)
+        }
     }
 
     @Test func safetyPolicyEnforcesAuthorizedRootsContainment() throws {
