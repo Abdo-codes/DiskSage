@@ -141,4 +141,65 @@ struct DiskSageMASTests {
             try ScheduleClient.liveValue.validate(unbookmarkedSchedule)
         }
     }
+
+    @Test func masDerivedDataOrphanedWorkspaceScanAndDeleteStayConsistent() async throws {
+        let root = CleanupPath.fileURL(FileManager.default.temporaryDirectory)
+            .appending(path: "DS-mas-orphan-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hash = "fsimadikzvgqalcrcjftffgsluzr"
+        let derivedData = root.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
+        let projectFolder = derivedData.appending(path: "OrphanApp-\(hash)", directoryHint: .isDirectory)
+        let intermediates = projectFolder.appending(path: "Build/Intermediates.noindex", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: intermediates, withIntermediateDirectories: true)
+
+        let plistData = try PropertyListSerialization.data(
+            fromPropertyList: ["WorkspacePath": root.appending(path: "DeletedApp/App.xcodeproj").path],
+            format: .xml,
+            options: 0
+        )
+        try plistData.write(to: projectFolder.appending(path: "info.plist"))
+        try Data(repeating: 0xAA, count: 4096).write(to: intermediates.appending(path: "a.o"))
+
+        let twoHours = Date().addingTimeInterval(2 * 3_600)
+        #expect(TemporaryBuildInspector.inspect(
+            projectFolder,
+            activity: .idle,
+            now: twoHours,
+            home: root,
+            authorizedRoots: [derivedData]
+        ) == nil)
+
+        let twoDays = Date().addingTimeInterval(2 * 86_400)
+        let candidate = try #require(TemporaryBuildInspector.inspect(
+            projectFolder,
+            activity: .idle,
+            now: twoDays,
+            home: root,
+            authorizedRoots: [derivedData]
+        ))
+        #expect(candidate.risk == .medium)
+        try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: .idle, now: twoDays, home: root)
+
+        let trashRoot = root.appending(path: "MockTrash", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: trashRoot, withIntermediateDirectories: true)
+        let store = SandboxBookmarkStore(
+            fileURL: root.appending(path: "authorized-folders.json"),
+            notifyChanges: false
+        )
+        try store.add(derivedData)
+        let service = CleanupService(
+            logger: CleanupLogger(directory: root.appending(path: "logs")),
+            home: root,
+            now: { twoDays },
+            activity: { .idle },
+            bookmarkStore: store,
+            trash: { url in
+                try FileManager.default.moveItem(at: url, to: trashRoot.appending(path: url.lastPathComponent))
+            }
+        )
+        let report = await service.delete([candidate], trigger: .manual, progress: { _ in })
+        #expect(report.failures.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: projectFolder.path))
+        #expect(FileManager.default.fileExists(atPath: trashRoot.appending(path: projectFolder.lastPathComponent).path))
+    }
 }

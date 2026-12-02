@@ -86,18 +86,7 @@ struct CleanupService: Sendable {
                     if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
                         try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
                     } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
-                        guard let kind = TemporaryBuildOutput.kind(of: candidate.url, home: home) else {
-                            throw FeatureFailure(message: "The folder no longer looks like build output. Scan again.")
-                        }
-                        if kind == .xcodeProjectBuild {
-                            let survey = try FolderSurvey.read(candidate.url, gitAllowedUnder: [])
-                            guard let risk = TemporaryBuildInspector.risk(kind, survey, now: currentDate, orphanedWorkspace: false),
-                                  risk <= candidate.risk else {
-                                throw FeatureFailure(message: "The folder changed after the scan. Scan again.")
-                            }
-                        } else {
-                            try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
-                        }
+                        try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
                     }
                     if candidate.deletionMode == .contents {
                         try TrashDeletionService.trashContents(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)

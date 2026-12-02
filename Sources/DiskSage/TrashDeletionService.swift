@@ -56,36 +56,90 @@ enum TrashDeletionService {
             throw SafetyPolicyError.refused("Target is outside its authorized folder.")
         }
         let fd = try SecureFileDeleter.openDirectoryChain(to: target, anchorRoot: anchor)
+        defer { close(fd) }
         var info = stat()
-        let fstatOK = fstat(fd, &info) == 0
-        let fstatErrno = errno
-        close(fd)
-        guard fstatOK else {
-            throw SecureDeletionError.systemCall("Inspecting \(target.path)", fstatErrno)
+        guard fstat(fd, &info) == 0 else {
+            throw SecureDeletionError.systemCall("Inspecting \(target.path)", errno)
         }
         guard (info.st_mode & S_IFMT) == S_IFDIR else {
             throw SafetyPolicyError.refused("Cleanup targets must be directories.")
         }
+        let expectedIdentity = FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino))
         if candidate.identity != FileIdentity(device: 0, inode: 0) {
-            guard UInt64(info.st_dev) == candidate.identity.device,
-                  UInt64(info.st_ino) == candidate.identity.inode else {
+            guard expectedIdentity == candidate.identity else {
                 throw SecureDeletionError.identityChanged
             }
         }
-        let names = try FileManager.default.contentsOfDirectory(atPath: target.path).sorted()
+        guard let verifiedPath = GeneratedFileDeleter.directoryPath(of: fd) else {
+            throw SecureDeletionError.identityChanged
+        }
+        let names = try readDirectoryNames(from: fd)
+        if !allowGit && names.contains(where: { $0.lowercased() == ".git" }) {
+            throw SafetyPolicyError.refused("Git data is never a cleanup target.")
+        }
         for name in names {
             try Task.checkCancellation()
             if !allowGit, name.lowercased() == ".git" {
                 throw SafetyPolicyError.refused("Git data is never a cleanup target.")
             }
+            guard GeneratedFileDeleter.directoryPath(of: fd) == verifiedPath else {
+                throw SecureDeletionError.identityChanged
+            }
+            let checkFD = try SecureFileDeleter.openDirectoryChain(to: target, anchorRoot: anchor)
+            var checkInfo = stat()
+            let checkOK = fstat(checkFD, &checkInfo) == 0
+            let checkErrno = errno
+            close(checkFD)
+            guard checkOK else {
+                throw SecureDeletionError.systemCall("Inspecting \(target.path)", checkErrno)
+            }
+            guard FileIdentity(device: UInt64(checkInfo.st_dev), inode: UInt64(checkInfo.st_ino)) == expectedIdentity else {
+                throw SecureDeletionError.identityChanged
+            }
             let child = target.appending(path: name)
             var childInfo = stat()
-            guard lstat(child.path, &childInfo) == 0 else {
+            if fstatat(fd, name, &childInfo, AT_SYMLINK_NOFOLLOW) != 0 {
+                if errno == ENOENT { continue }
                 throw SecureDeletionError.systemCall("Inspecting \(child.path)", errno)
+            }
+            guard UInt64(childInfo.st_dev) == expectedIdentity.device else {
+                throw SecureDeletionError.crossedFilesystem(child.path)
             }
             try trash(child)
             entryRemoved()
         }
+    }
+
+    private static func readDirectoryNames(from fd: Int32) throws -> [String] {
+        let duplicate = dup(fd)
+        guard duplicate >= 0, let directory = fdopendir(duplicate) else {
+            let code = errno
+            if duplicate >= 0 { close(duplicate) }
+            throw SecureDeletionError.systemCall("Reading directory contents", code)
+        }
+        defer { closedir(directory) }
+        rewinddir(directory)
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                if errno != 0 {
+                    throw SecureDeletionError.systemCall("Reading directory contents", errno)
+                }
+                break
+            }
+            let name: String? = withUnsafePointer(to: &entry.pointee.d_name) { pointer in
+                pointer.withMemoryRebound(to: CChar.self, capacity: Int(NAME_MAX) + 1) {
+                    String(validatingCString: $0)
+                }
+            }
+            guard let name else {
+                throw FeatureFailure(message: "A filename could not be verified.")
+            }
+            if name == "." || name == ".." { continue }
+            names.append(name)
+        }
+        return names.sorted()
     }
 
     /// Moves only unchanged generated files from `candidate` into a single staging directory
@@ -112,7 +166,7 @@ enum TrashDeletionService {
             cutoff: snapshot.cutoff,
             activity: GeneratedActivityScope.of(candidate.url, rule: snapshot.rule, home: policy.home),
             handsOff: snapshot.handsOffWholeFolders == true
-                ? GeneratedFileDeleter.wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home)
+                ? GeneratedFileDeleter.wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
                 : { _ in false },
             anchorRoot: anchorRoot
         )

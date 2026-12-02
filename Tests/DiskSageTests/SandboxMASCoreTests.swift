@@ -445,6 +445,46 @@ struct SandboxMASCoreTests {
         #expect(started.value.isEmpty)
     }
 
+    @Test func trashContentsStopsImmediatelyWhenTargetIsReplacedWithSymlinkMidLoop() throws {
+        let root = URL(fileURLWithPath: "/private/tmp/DS-trash-swap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = root.appending(path: "cache", directoryHint: .isDirectory)
+        let relocated = root.appending(path: "cache-moved", directoryHint: .isDirectory)
+        let victim = root.appending(path: "victim", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        try Data("a".utf8).write(to: cache.appending(path: "a.bin"))
+        try Data("b".utf8).write(to: cache.appending(path: "b.bin"))
+        try Data("victim-b".utf8).write(to: victim.appending(path: "b.bin"))
+        try Data("keep".utf8).write(to: victim.appending(path: "keep.txt"))
+
+        let candidate = CleanupCandidate(
+            url: cache,
+            name: "cache",
+            category: .cache,
+            size: 2,
+            risk: .low,
+            reason: "Fixture",
+            identity: try fileIdentity(of: cache),
+            deletionMode: .contents
+        )
+
+        let trashedNames = LockIsolated<[String]>([])
+        #expect(throws: (any Error).self) {
+            try TrashDeletionService.trashContents(candidate, anchorRoot: root, entryRemoved: {}) { url in
+                trashedNames.withValue { $0.append(url.lastPathComponent) }
+                try FileManager.default.removeItem(at: url)
+                if url.lastPathComponent == "a.bin" {
+                    try FileManager.default.moveItem(at: cache, to: relocated)
+                    try FileManager.default.createSymbolicLink(at: cache, withDestinationURL: victim)
+                }
+            }
+        }
+        #expect(trashedNames.value == ["a.bin"])
+        #expect(FileManager.default.fileExists(atPath: victim.appending(path: "b.bin").path))
+        #expect(FileManager.default.fileExists(atPath: victim.appending(path: "keep.txt").path))
+    }
+
     // MARK: - Helpers
 
     private func fileIdentity(of url: URL) throws -> FileIdentity {

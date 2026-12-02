@@ -50,7 +50,7 @@ enum TemporaryBuildInspector {
         let url = CleanupPath.fileURL(url)
         guard let kind = TemporaryBuildOutput.kind(of: url, home: home), !activity.contains(url),
               let survey = try? survey(url, kind: kind), survey.bytes > 0 else { return nil }
-        let orphaned = kind == .xcodeProjectBuild && XcodeWorkspaceStatus.check(derivedDataFolder: url).isMissing
+        let orphaned = isOrphanedWorkspace(url, kind: kind)
         guard let risk = risk(kind, survey, now: now, orphanedWorkspace: orphaned) else { return nil }
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return nil }
@@ -75,10 +75,20 @@ enum TemporaryBuildInspector {
             throw FeatureFailure(message: "A Claude session still uses this folder. Nothing was deleted.")
         }
         let current = try survey(url, kind: kind)
-        let orphaned = kind == .xcodeProjectBuild && XcodeWorkspaceStatus.check(derivedDataFolder: url).isMissing
+        let orphaned = isOrphanedWorkspace(url, kind: kind)
         guard let risk = risk(kind, current, now: now, orphanedWorkspace: orphaned), risk <= candidate.risk else {
             throw FeatureFailure(message: "The folder changed after the scan. Scan again.")
         }
+    }
+
+    private static func isOrphanedWorkspace(_ url: URL, kind: TemporaryBuildOutput.Kind) -> Bool {
+        #if MAC_APP_STORE
+        // Under App Sandbox, probing WorkspacePath outside authorized bookmarks returns EPERM
+        // during deletion when only DerivedData's bookmark is active; disable consistently in MAS.
+        return false
+        #else
+        return kind == .xcodeProjectBuild && XcodeWorkspaceStatus.check(derivedDataFolder: url).isMissing
+        #endif
     }
 
     /// `.xcresult` and `.app` bundles directly in /private/tmp, or one folder down.
