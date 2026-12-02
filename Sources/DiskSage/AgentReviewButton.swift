@@ -4,7 +4,7 @@ import SwiftUI
 struct AgentReviewButton: View {
     let model: AppModel
     var compact = false
-    @AppStorage("agentProvider") private var provider: AgentProvider = .codex
+    @AppStorage("agentProvider") private var provider: AgentProvider = AppDistribution.defaultAgentProvider
     @AppStorage("codexExecutablePath") private var codexPath = ""
     @AppStorage("codexModel") private var codexModel = ""
     @AppStorage("claudeExecutablePath") private var claudePath = ""
@@ -21,6 +21,10 @@ struct AgentReviewButton: View {
     @State private var checkedConfiguration: AgentConfiguration?
     @State private var refreshCount = 0
 
+    private var effectiveProvider: AgentProvider {
+        AppDistribution.isMacAppStore ? .apple : provider
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if compact {
@@ -30,7 +34,7 @@ struct AgentReviewButton: View {
             } else {
                 actionButton
             }
-            AgentReadinessView(readiness: currentReadiness, provider: provider, compact: compact)
+            AgentReadinessView(readiness: currentReadiness, provider: effectiveProvider, compact: compact)
         }
         .task(id: ReadinessRequest(configuration: configuration, refreshCount: refreshCount)) {
             let request = configuration
@@ -59,10 +63,10 @@ struct AgentReviewButton: View {
             Label { Text(buttonTitle) } icon: { Image(systemName: "sparkles") }
                 .frame(maxWidth: compact ? .infinity : nil)
         }
-        .help(allowsCleanup ? "Ask \(provider.title) to review metadata and request low-risk cleanup" : "Ask \(provider.title) to review metadata")
+        .help(allowsCleanup ? "Ask \(effectiveProvider.title) to review metadata and request low-risk cleanup" : "Ask \(effectiveProvider.title) to review metadata")
         .accessibilityHint(Text(policyDescription))
         .disabled(model.candidates.isEmpty || model.isBusy || currentReadiness?.isReady != true)
-        .alert("Send cleanup metadata to \(pendingRequest?.provider.title ?? provider.title)?",
+        .alert("Send cleanup metadata to \(pendingRequest?.provider.title ?? effectiveProvider.title)?",
                isPresented: $showsConsent, presenting: pendingRequest) { request in
             Button("Allow and Continue") {
                 switch request.provider {
@@ -101,29 +105,29 @@ struct AgentReviewButton: View {
 
     private var buttonTitle: LocalizedStringResource {
         if allowsCleanup {
-            if cleanupPolicy == AgentCleanupPolicy.automaticLowRisk.rawValue {
-                return compact ? "Review & Clean with \(provider.title)" : "Ask \(provider.title) to Review & Clean"
+            if !AppDistribution.isMacAppStore && cleanupPolicy == AgentCleanupPolicy.automaticLowRisk.rawValue {
+                return compact ? "Review & Clean with \(effectiveProvider.title)" : "Ask \(effectiveProvider.title) to Review & Clean"
             }
-            return "Review with \(provider.title)…"
+            return "Review with \(effectiveProvider.title)…"
         }
-        return compact ? "Review with \(provider.title)" : "Ask \(provider.title)"
+        return compact ? "Review with \(effectiveProvider.title)" : "Ask \(effectiveProvider.title)"
     }
 
     private var policyDescription: LocalizedStringResource {
         guard allowsCleanup else { return "Metadata review only." }
-        return cleanupPolicy == AgentCleanupPolicy.automaticLowRisk.rawValue
+        return (!AppDistribution.isMacAppStore && cleanupPolicy == AgentCleanupPolicy.automaticLowRisk.rawValue)
             ? "Can delete low-risk items without confirmation."
             : "Low-risk cleanup requires your confirmation."
     }
 
-    private var allowsCleanup: Bool { cleanupEnabled && cleanupPolicy != AgentCleanupPolicy.disabled.rawValue }
+    private var allowsCleanup: Bool { cleanupEnabled && (AppDistribution.isMacAppStore || cleanupPolicy != AgentCleanupPolicy.disabled.rawValue) }
 
     private var configuration: AgentConfiguration {
-        switch provider {
-        case .codex: AgentConfiguration(provider: provider, executablePath: codexPath, model: codexModel, allowsCleanupRequests: allowsCleanup)
-        case .claude: AgentConfiguration(provider: provider, executablePath: claudePath, model: claudeModel, allowsCleanupRequests: allowsCleanup)
-        case .apple: AgentConfiguration(provider: provider, allowsCleanupRequests: allowsCleanup)
-        case .ollama: AgentConfiguration(provider: provider, model: ollamaModel, allowsCleanupRequests: allowsCleanup)
+        switch effectiveProvider {
+        case .codex: AgentConfiguration(provider: effectiveProvider, executablePath: codexPath, model: codexModel, allowsCleanupRequests: allowsCleanup)
+        case .claude: AgentConfiguration(provider: effectiveProvider, executablePath: claudePath, model: claudeModel, allowsCleanupRequests: allowsCleanup)
+        case .apple: AgentConfiguration(provider: effectiveProvider, allowsCleanupRequests: allowsCleanup)
+        case .ollama: AgentConfiguration(provider: effectiveProvider, model: ollamaModel, allowsCleanupRequests: allowsCleanup)
         }
     }
 }

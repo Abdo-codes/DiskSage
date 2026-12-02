@@ -3,14 +3,14 @@ import ComposableArchitecture
 import Foundation
 
 struct CleanupPreferences: Equatable, Sendable {
-    var automaticEnabled = true
+    var automaticEnabled = AppDistribution.defaultAutomaticCleanupEnabled
     var thresholdGiB = 15
     var agentPolicy: AgentCleanupPolicy = .confirm
     var builtInCleanupEnabled = false
 
     static func read() -> Self {
         let defaults = UserDefaults.standard
-        return Self(automaticEnabled: defaults.object(forKey: "automaticCleanupEnabled") as? Bool ?? true,
+        return Self(automaticEnabled: defaults.object(forKey: "automaticCleanupEnabled") as? Bool ?? AppDistribution.defaultAutomaticCleanupEnabled,
             thresholdGiB: defaults.object(forKey: "cleanupThresholdGiB") as? Int ?? 15,
             agentPolicy: .current, builtInCleanupEnabled: defaults.bool(forKey: "builtInAgentCleanupEnabled"))
     }

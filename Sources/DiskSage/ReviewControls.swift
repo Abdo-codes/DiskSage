@@ -16,6 +16,13 @@ struct ReviewHeader: View {
                     ProgressView().controlSize(.small)
                     Button("Cancel", action: model.cancelCurrentOperation)
                 } else {
+                    if AppDistribution.isMacAppStore {
+                        Button("Folders…", systemImage: "folder.badge.gearshape") {
+                            NotificationCenter.default.post(name: .diskSageOpenWindow, object: "folders")
+                        }
+                        .disabled(model.isBusy)
+                        .help("Manage folders DiskSage is authorized to scan")
+                    }
                     Button("Scan Again", systemImage: "arrow.clockwise", action: model.scan).disabled(model.isBusy)
                 }
                 AgentReviewButton(model: model)
@@ -59,7 +66,7 @@ struct ReviewFilterBar: View {
                     .accessibilityLabel("Search cleanup candidates")
                     .frame(minWidth: 180)
                 Picker("Category", selection: $category) {
-                    ForEach(ReviewCategoryFilter.allCases) { Text($0.title).tag($0) }
+                    ForEach(ReviewCategoryFilter.availableCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden().frame(width: 124).accessibilityLabel("Filter by category")
                 Picker("Risk", selection: $risk) {

@@ -21,13 +21,22 @@ struct DeletionConfirmationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Permanently delete \(request.candidates.count) item(s)?", systemImage: "trash")
-                .font(.title2.weight(.semibold))
+            Label(
+                AppDistribution.movesDeletedItemsToTrash
+                    ? "Move \(request.candidates.count) item(s) to Trash?"
+                    : "Permanently delete \(request.candidates.count) item(s)?",
+                systemImage: "trash"
+            )
+            .font(.title2.weight(.semibold))
             if request.trigger == .agent {
                 Label("Requested by a connected agent", systemImage: "sparkles")
                     .foregroundStyle(.secondary)
             }
-            Text("Estimated size: \(request.estimatedBytes.diskSize). These items will not go to the Trash and cannot be undone.")
+            Text(
+                AppDistribution.movesDeletedItemsToTrash
+                    ? "Estimated size: \(request.estimatedBytes.diskSize). Items will be moved to the Trash so you can recover them if needed."
+                    : "Estimated size: \(request.estimatedBytes.diskSize). These items will not go to the Trash and cannot be undone."
+            )
             if request.candidates.contains(where: { $0.risk == .high }) {
                 Label("Sensitive data is selected, such as archives or simulator data. Review every path before continuing.",
                       systemImage: "exclamationmark.triangle.fill")
@@ -52,7 +61,7 @@ struct DeletionConfirmationView: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Permanently Delete", role: .destructive, action: confirm)
+                Button(AppDistribution.movesDeletedItemsToTrash ? "Move to Trash" : "Permanently Delete", role: .destructive, action: confirm)
                     .disabled(request.candidates.isEmpty)
             }
         }

@@ -22,7 +22,8 @@ struct ScheduleEditorView: View {
             Divider()
             Form {
                 ScheduleFolderFields(value: $value, hasFolder: hasFolder, candidates: candidates,
-                    chooseFolder: chooseFolder, useFolder: useFolder)
+                    chooseFolder: { chooseFolder() }, choosePresetFolder: { chooseFolder(startingAt: $0) },
+                    useFolder: useFolder)
                 ScheduleTimingFields(value: $value)
                 Section {
                     Toggle("Enable schedule", isOn: $value.isEnabled)
@@ -51,30 +52,53 @@ struct ScheduleEditorView: View {
             Button("Authorize folder", role: .destructive, action: persist)
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("At each scheduled time, DiskSage will permanently delete every file and subfolder inside \(value.folder.path). Files do not go to the Trash.")
+            Text(AppDistribution.movesDeletedItemsToTrash
+                 ? "At each scheduled time, DiskSage will move every file and subfolder inside \(value.folder.path) to the Trash."
+                 : "At each scheduled time, DiskSage will permanently delete every file and subfolder inside \(value.folder.path). Files do not go to the Trash.")
         }
     }
 
-    private func chooseFolder() {
+    private func chooseFolder(startingAt directory: URL = AppDistribution.realHomeDirectory()) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
+        panel.showsHiddenFiles = true
+        panel.directoryURL = directory
         panel.prompt = "Choose folder"
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window) { response in
-                if response == .OK, let folder = panel.url { useFolder(folder) }
+                if response == .OK, let folder = panel.url { useFolder(folder, fromOpenPanel: true) }
             }
         } else if panel.runModal() == .OK, let folder = panel.url {
-            useFolder(folder)
+            useFolder(folder, fromOpenPanel: true)
         }
     }
 
-    private func useFolder(_ url: URL) {
+    private func useFolder(_ url: URL, fromOpenPanel: Bool = false) {
         do {
-            let identity = try ScheduledFolderPolicy.identity(of: url, scope: value.scope)
-            value.folder = CleanupPath.fileURL(url)
+            let canonical = CleanupPath.fileURL(url)
+            let identity: FileIdentity
+            if AppDistribution.isMacAppStore {
+                if fromOpenPanel {
+                    let bookmark = try SandboxBookmarkStore.makeBookmark(for: url)
+                    identity = try SandboxBookmarkStore.withBookmarkAccess(bookmark) { root in
+                        try ScheduledFolderPolicy.identity(of: canonical, scope: value.scope, anchorRoot: root)
+                    }
+                    value.bookmarkData = bookmark
+                } else {
+                    var capturedBookmark: Data?
+                    identity = try SandboxBookmarkStore.shared.withAccess(to: canonical) { root in
+                        capturedBookmark = try? SandboxBookmarkStore.makeBookmark(for: canonical)
+                        return try ScheduledFolderPolicy.identity(of: canonical, scope: value.scope, anchorRoot: root)
+                    }
+                    value.bookmarkData = capturedBookmark
+                }
+            } else {
+                identity = try ScheduledFolderPolicy.identity(of: canonical, scope: value.scope)
+            }
+            value.folder = canonical
             value.folderIdentity = identity
             hasFolder = true
             error = nil
@@ -83,7 +107,9 @@ struct ScheduleEditorView: View {
 
     private func prepareSave() {
         do {
-            try ScheduledFolderPolicy.validate(value)
+            try ScheduledFolderPolicy.withScheduleAccess(value) { anchorRoot in
+                try ScheduledFolderPolicy.validate(value, anchorRoot: anchorRoot)
+            }
             guard !value.isEnabled || value.nextOccurrence(after: .now) != nil else {
                 throw FeatureFailure(message: "Choose a future cleanup time.")
             }
@@ -134,8 +160,10 @@ private struct ScheduleFolderFields: View {
     let hasFolder: Bool
     let candidates: [CleanupCandidate]
     let chooseFolder: () -> Void
-    let useFolder: (URL) -> Void
+    let choosePresetFolder: (URL) -> Void
+    let useFolder: (URL, Bool) -> Void
     var body: some View {
+        let realHome = AppDistribution.realHomeDirectory()
         VStack(alignment: .leading, spacing: 10) {
             Text("Folder").font(.headline)
             if hasFolder {
@@ -146,10 +174,18 @@ private struct ScheduleFolderFields: View {
             HStack {
                 Button("Choose folder…", action: chooseFolder)
                 Menu("Low-risk folders") {
-                    Button("Xcode DerivedData") { useFolder(FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)) }
-                    Button("npm package cache") { useFolder(FileManager.default.homeDirectoryForCurrentUser.appending(path: ".npm/_cacache", directoryHint: .isDirectory)) }
+                    Button("Xcode DerivedData") {
+                        let url = realHome.appending(path: "Library/Developer/Xcode/DerivedData", directoryHint: .isDirectory)
+                        if AppDistribution.isMacAppStore { choosePresetFolder(url) }
+                        else { useFolder(url, false) }
+                    }
+                    Button("npm package cache") {
+                        let url = realHome.appending(path: ".npm/_cacache", directoryHint: .isDirectory)
+                        if AppDistribution.isMacAppStore { choosePresetFolder(url) }
+                        else { useFolder(url, false) }
+                    }
                     ForEach(candidates) { candidate in
-                        Button(candidate.name) { useFolder(candidate.url) }
+                        Button(candidate.name) { useFolder(candidate.url, false) }
                     }
                 }
             }
@@ -158,7 +194,9 @@ private struct ScheduleFolderFields: View {
             }
             Text(value.scope == .lowRisk ?
                 "Only recognized generated build and cache folders qualify. The selected folder stays in place." :
-                "Every file and subfolder inside this folder will be permanently deleted. The selected folder stays in place.")
+                (AppDistribution.movesDeletedItemsToTrash
+                 ? "Every file and subfolder inside this folder will be moved to the Trash. The selected folder stays in place."
+                 : "Every file and subfolder inside this folder will be permanently deleted. The selected folder stays in place."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

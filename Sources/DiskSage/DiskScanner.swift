@@ -35,7 +35,7 @@ struct DiskScanner: Sendable {
     init(locations: [Location]? = nil, activity: @escaping @Sendable () throws -> CleanupActivity = { try CleanupActivity.capture() },
          inventoryLimit: Int = GeneratedFileInventory.defaultMaximumEntries, maxConcurrency: Int = 4,
          maximumCandidates: Int = DiskScanner.defaultMaximumCandidates,
-         home: URL = FileManager.default.homeDirectoryForCurrentUser) {
+         home: URL = AppDistribution.realHomeDirectory()) {
         self.locations = locations
         self.activity = activity
         self.inventoryLimit = inventoryLimit
@@ -74,6 +74,19 @@ struct DiskScanner: Sendable {
         do { currentActivity = try activity() } catch {
             throw FeatureFailure(message: "The scan could not check which folders are in use: \(error.localizedDescription)")
         }
+        #if MAC_APP_STORE
+        if locations == nil {
+            return try SandboxBookmarkStore.shared.withActiveAccess { grantedRoots in
+                SandboxDiskScanner.scan(
+                    grantedRoots: grantedRoots,
+                    realHome: home,
+                    activity: currentActivity,
+                    inventoryLimit: inventoryLimit,
+                    maximumCandidates: maximumCandidates
+                )
+            }
+        }
+        #endif
         var seeds = locations ?? defaultLocations(home: home)
         var wholeFolders: [CleanupCandidate] = [], warnings: [String] = []
         if locations == nil {
@@ -218,7 +231,7 @@ struct DiskScanner: Sendable {
     }
 
     static func validated(_ candidates: [CleanupCandidate],
-                          home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [CleanupCandidate] {
+                          home: URL = AppDistribution.realHomeDirectory()) -> [CleanupCandidate] {
         guard !Task.isCancelled else { return [] }
         return candidates.filter { (try? SafetyPolicy(home: home).validate($0)) != nil }
     }
@@ -226,7 +239,7 @@ struct DiskScanner: Sendable {
     /// Legacy explicit whole-folder operations retain their separate authorization path.
     static func inspect(_ url: URL, name: String, category: CandidateCategory, risk: RiskLevel,
                         reason: String, deletionMode: DeletionMode = .item,
-                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> CleanupCandidate? {
+                        home: URL = AppDistribution.realHomeDirectory()) -> CleanupCandidate? {
         guard !Task.isCancelled, FileManager.default.fileExists(atPath: url.path),
               !isSymbolicLink(url), !containsRunningExecutable(url), let identity = fileIdentity(of: url) else { return nil }
         let proposed = CleanupCandidate(url: url, name: name, category: category, size: 0,

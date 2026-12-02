@@ -66,9 +66,9 @@ struct GeneratedFileInventory: Sendable {
     static func read(_ root: URL, rule: GeneratedCleanupRule, cutoff: Date,
                      activity scope: GeneratedActivityScope = .none,
                      handsOff: (URL) -> Bool = { _ in false },
-                     maximumEntries: Int = defaultMaximumEntries) throws -> Self {
-        let parts = CleanupPath.fileURL(root).pathComponents
-        let fd = try SecureFileDeleter.openDirectoryChain(Array(parts.dropFirst()))
+                     maximumEntries: Int = defaultMaximumEntries,
+                     anchorRoot: URL? = nil) throws -> Self {
+        let fd = try SecureFileDeleter.openDirectoryChain(to: root, anchorRoot: anchorRoot)
         defer { close(fd) }
         var rootInfo = stat()
         guard fstat(fd, &rootInfo) == 0, rootInfo.st_uid == getuid() else {

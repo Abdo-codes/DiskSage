@@ -58,7 +58,8 @@ enum GeneratedCleanupPolicy {
     }
 
     static func mayDescend(_ parts: [String]) -> Bool {
-        guard !parts.contains(where: protected) else { return false }
+        guard !parts.contains(where: protected),
+              !parts.contains(where: { $0.hasPrefix(".DiskSage-Trash-") }) else { return false }
         // Downloaded external repositories are inputs, whereas bazel-out/.../external contains outputs.
         if parts.contains("external") && !parts.contains("bazel-out") { return false }
         return !parts.contains("sandbox") && !parts.contains("server") && !parts.contains("bazel-workers")

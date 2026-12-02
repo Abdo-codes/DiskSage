@@ -47,6 +47,9 @@ enum AdvisorError: LocalizedError {
 
 struct AgentAdvisor: Sendable {
     func recommend(candidates: [CleanupCandidate], configuration: AgentConfiguration) async throws -> AgentResponse {
+        if AppDistribution.isMacAppStore && configuration.provider != .apple {
+            throw AdvisorError.unavailable("Only Apple on-device review is available in the Mac App Store version.")
+        }
         let response: AgentResponse
         switch configuration.provider {
         case .codex:

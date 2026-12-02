@@ -30,11 +30,15 @@ struct KeepRulesSettingsView: View {
                         .foregroundStyle(.red)
                 }
             }
-            TextField("Kept simulator names", text: $simulatorNames, prompt: Text("lane-*, coord-*"))
+            if AppDistribution.supportsSimulators {
+                TextField("Kept simulator names", text: $simulatorNames, prompt: Text("lane-*, coord-*"))
+            }
         } header: {
             Text("Keep")
         } footer: {
-            Text("DiskSage never offers or deletes a kept path, anything inside it, or a folder that contains it. Simulators whose names match a pattern stay.")
+            Text(AppDistribution.supportsSimulators
+                 ? "DiskSage never offers or deletes a kept path, anything inside it, or a folder that contains it. Simulators whose names match a pattern stay."
+                 : "DiskSage never offers or cleans a kept path, anything inside it, or a folder that contains it.")
         }
     }
 
@@ -43,9 +47,10 @@ struct KeepRulesSettingsView: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
+        panel.directoryURL = AppDistribution.realHomeDirectory()
         panel.prompt = "Keep"
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        let result = KeepRules.append(urls: panel.urls, to: paths)
+        let result = KeepRules.append(urls: panel.urls, to: paths, home: AppDistribution.realHomeDirectory())
         paths = result.text
         if !result.unsupported.isEmpty {
             let names = result.unsupported.map(\.lastPathComponent).joined(separator: ", ")

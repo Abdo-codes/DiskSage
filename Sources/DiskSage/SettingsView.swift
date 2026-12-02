@@ -6,13 +6,15 @@ struct SettingsView: View {
     static let windowSize = CGSize(width: 800, height: 600)
     static let minimumWindowSize = CGSize(width: 720, height: 520)
     @Bindable var model: AppModel
-    @AppStorage("automaticCleanupEnabled") private var automaticCleanupEnabled = true
+    @AppStorage("automaticCleanupEnabled") private var automaticCleanupEnabled = AppDistribution.defaultAutomaticCleanupEnabled
     @AppStorage("cleanupThresholdGiB") private var cleanupThresholdGiB = 15
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchAtLoginError: String?
+    #if !MAC_APP_STORE
     @State private var cliSymlinkStatus = CLISymlinkInstaller.status()
     @State private var cliSymlinkError: String?
     @State private var cliOnPATH = CLISymlinkInstaller.isLocalBinOnPATH()
+    #endif
     @AppStorage("settingsSelectedTab") private var selectedTab = "general"
 
     var body: some View {
@@ -25,13 +27,24 @@ struct SettingsView: View {
                 .padding(16)
                 .tabItem { Label("Agent", systemImage: "sparkles") }
                 .tag("agent")
+            #if MAC_APP_STORE
+            AuthorizedFoldersSettingsView()
+                .tabItem { Label("Folders", systemImage: "folder.badge.gearshape") }
+                .tag("folders")
+            #else
             MCPSettingsView(model: model)
                 .tabItem { Label("MCP", systemImage: "point.3.connected.trianglepath.dotted") }
                 .tag("mcp")
+            #endif
             Form {
                 Section("Safety") {
-                    Label("Advisors receive metadata only. Authorized tools can request low-risk cleanup.", systemImage: "lock.shield")
-                    Label("Scanned high-risk items require manual confirmation. Custom folder schedules require explicit authorization.", systemImage: "hand.raised")
+                    if AppDistribution.isMacAppStore {
+                        Label("Scanning runs 100% offline on folders you explicitly authorize.", systemImage: "lock.shield")
+                        Label("Cleaned items move to the Trash. Custom folder schedules require explicit authorization.", systemImage: "trash")
+                    } else {
+                        Label("Advisors receive metadata only. Authorized tools can request low-risk cleanup.", systemImage: "lock.shield")
+                        Label("Scanned high-risk items require manual confirmation. Custom folder schedules require explicit authorization.", systemImage: "hand.raised")
+                    }
                 }
 
                 Section("General") {
@@ -51,6 +64,7 @@ struct SettingsView: View {
                         .onChange(of: cleanupThresholdGiB) { _, _ in model.store.send(.monitoringPreferencesChanged) }
                     LabeledContent("Last automatic cleanup", value: model.automaticCleanupSummary)
                 }
+                #if !MAC_APP_STORE
                 Section {
                     cliSymlinkRow
                 } header: {
@@ -60,6 +74,7 @@ struct SettingsView: View {
                          ? "Creates a symlink so `disksage scan` and `disksage explain <path>` work from Terminal."
                          : "Creates a symlink for `disksage scan` and `disksage explain <path>`. Add ~/.local/bin to your shell PATH if needed.")
                 }
+                #endif
                 KeepRulesSettingsView()
                 ProjectCacheRulesSettingsView()
             }
@@ -74,18 +89,27 @@ struct SettingsView: View {
         .padding(.top, 12)
         .frame(minWidth: Self.minimumWindowSize.width, minHeight: Self.minimumWindowSize.height)
         .onAppear {
-            if selectedTab == "tools" { selectedTab = "mcp" }
+            if AppDistribution.isMacAppStore && (selectedTab == "mcp" || selectedTab == "tools") {
+                selectedTab = "folders"
+            } else if selectedTab == "tools" {
+                selectedTab = "mcp"
+            }
+            #if !MAC_APP_STORE
             refreshCLISymlinkStatus()
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .diskSageSettingsChanged)) { _ in
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             launchAtLogin = SMAppService.mainApp.status == .enabled
+            #if !MAC_APP_STORE
             refreshCLISymlinkStatus()
+            #endif
         }
     }
 
+    #if !MAC_APP_STORE
     @ViewBuilder
     private var cliSymlinkRow: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -157,6 +181,7 @@ struct SettingsView: View {
         }
         refreshCLISymlinkStatus()
     }
+    #endif
 
     private func updateLaunchAtLogin(_ enabled: Bool) {
         guard enabled != (SMAppService.mainApp.status == .enabled) else { return }

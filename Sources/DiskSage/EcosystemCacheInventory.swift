@@ -164,16 +164,19 @@ enum EcosystemCacheInventory {
 
     static func candidates(activity: CleanupActivity, now: Date = Date(),
                            home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                           minimumBytes: Int64 = minimumBytes) -> [CleanupCandidate] {
+                           minimumBytes: Int64 = minimumBytes,
+                           authorizedRoots: [URL]? = nil) -> [CleanupCandidate] {
         all(home: home).compactMap { rule in
             guard !Task.isCancelled else { return nil }
-            return inspect(rule, activity: activity, now: now, home: home, minimumBytes: minimumBytes)
+            return inspect(rule, activity: activity, now: now, home: home,
+                           minimumBytes: minimumBytes, authorizedRoots: authorizedRoots)
         }
     }
 
     static func inspect(_ rule: Rule, activity: CleanupActivity, now: Date = Date(),
                         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                        minimumBytes: Int64 = minimumBytes) -> CleanupCandidate? {
+                        minimumBytes: Int64 = minimumBytes,
+                        authorizedRoots: [URL]? = nil) -> CleanupCandidate? {
         let url = CleanupPath.fileURL(rule.folder)
         let threshold = min(minimumBytes, rule.minimumBytes ?? minimumBytes)
         guard TemporaryBuildOutput.isRealDirectory(url),
@@ -189,7 +192,7 @@ enum EcosystemCacheInventory {
         let candidate = CleanupCandidate(url: url, name: rule.name, category: .cache, size: survey.bytes,
                                          risk: rule.effectiveRisk(idle: idle), reason: rule.reason,
                                          identity: identity, deletionMode: .contents)
-        guard (try? SafetyPolicy(home: home, now: now).validate(candidate)) != nil else { return nil }
+        guard (try? SafetyPolicy(home: home, now: now, authorizedRoots: authorizedRoots).validate(candidate)) != nil else { return nil }
         return candidate
     }
 

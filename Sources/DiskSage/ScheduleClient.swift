@@ -13,7 +13,11 @@ struct ScheduleClient: Sendable {
 extension ScheduleClient: DependencyKey {
     static let liveValue = Self(load: { try CleanupScheduleRepository.standard.load() },
         save: { try CleanupScheduleRepository.standard.save($0) },
-        validate: { try ScheduledFolderPolicy.validate($0) },
+        validate: { schedule in
+            try ScheduledFolderPolicy.withScheduleAccess(schedule) { anchorRoot in
+                try ScheduledFolderPolicy.validate(schedule, anchorRoot: anchorRoot)
+            }
+        },
         scan: { schedule in
             let task = Task.detached(priority: .utility) { try ScheduledFolderPolicy.scan(schedule) }
             return try await withTaskCancellationHandler {

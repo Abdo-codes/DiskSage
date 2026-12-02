@@ -1,0 +1,68 @@
+name: DiskSage
+options:
+  bundleIdPrefix: com.abdoeaita
+  deploymentTarget:
+    macOS: "14.0"
+packages:
+  swift-composable-architecture:
+    url: https://github.com/pointfreeco/swift-composable-architecture
+    exactVersion: 1.26.2
+targets:
+  DiskSage-MAS:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources/DiskSage
+      - path: Resources/AppIcon.icon
+    dependencies:
+      - package: swift-composable-architecture
+        product: ComposableArchitecture
+    settings:
+      base:
+        PRODUCT_NAME: DiskSage
+        PRODUCT_MODULE_NAME: DiskSage
+        PRODUCT_BUNDLE_IDENTIFIER: com.abdoeaita.DiskSage
+        MARKETING_VERSION: "0.3.0"
+        CURRENT_PROJECT_VERSION: "1"
+        DEVELOPMENT_TEAM: 85R85ZNGEX
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MAC_APP_STORE"
+        INFOPLIST_FILE: Resources/Info-MAS.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/DiskSage-MAS.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+  DiskSageMASTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Tests/DiskSageMASTests
+    dependencies:
+      - target: DiskSage-MAS
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) MAC_APP_STORE"
+        GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: 85R85ZNGEX
+        CODE_SIGN_STYLE: Automatic
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DiskSage.app/Contents/MacOS/DiskSage"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  DiskSage-MAS:
+    build:
+      targets:
+        DiskSage-MAS: all
+        DiskSageMASTests:
+          - test
+    test:
+      targets:
+        - DiskSageMASTests
+    archive:
+      config: Release

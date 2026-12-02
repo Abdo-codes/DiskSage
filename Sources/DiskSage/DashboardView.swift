@@ -85,26 +85,42 @@ private struct DashboardContent: View {
 private struct DashboardActions: View {
     let model: AppModel
     let openReview: () -> Void
+    @State private var authorizedFolderCount = SandboxBookmarkStore.shared.folders().count
 
     var body: some View {
         let presentation = model.dashboardPresentation
         VStack(alignment: .leading, spacing: 8) {
-            Button {
-                if presentation.primaryAction == .scan {
-                    model.scan()
-                } else {
-                    UserDefaults.standard.set(presentation.reviewSection, forKey: "reviewSelectedSection")
-                    openReview()
+            if AppDistribution.isMacAppStore && authorizedFolderCount == 0 {
+                Button {
+                    NotificationCenter.default.post(name: .diskSageOpenWindow, object: "folders")
+                } label: {
+                    HStack {
+                        Text("Authorize Folders…")
+                        Spacer()
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-            } label: {
-                HStack {
-                    Text(presentation.primaryTitle)
-                    Spacer()
-                    Image(systemName: presentation.primaryAction == .scan ? "arrow.clockwise" : "arrow.right")
+                .modifier(DashboardActionStyle(prominent: true)).controlSize(.large)
+                .help("Choose folders like ~/Developer or DerivedData so DiskSage can scan them.")
+            } else {
+                Button {
+                    if presentation.primaryAction == .scan {
+                        model.scan()
+                    } else {
+                        UserDefaults.standard.set(presentation.reviewSection, forKey: "reviewSelectedSection")
+                        openReview()
+                    }
+                } label: {
+                    HStack {
+                        Text(presentation.primaryTitle)
+                        Spacer()
+                        Image(systemName: presentation.primaryAction == .scan ? "arrow.clockwise" : "arrow.right")
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+                .modifier(DashboardActionStyle(prominent: true)).controlSize(.large)
             }
-            .modifier(DashboardActionStyle(prominent: true)).controlSize(.large)
             Button {
                 UserDefaults.standard.set("caches", forKey: "reviewSelectedSection")
                 openReview()
@@ -114,25 +130,37 @@ private struct DashboardActions: View {
                     .frame(maxWidth: .infinity)
             }
             .modifier(DashboardActionStyle()).controlSize(.large)
-            .disabled(!presentation.canCleanNow)
+            .disabled(!presentation.canCleanNow || (AppDistribution.isMacAppStore && authorizedFolderCount == 0))
             .help("Review and confirm low-risk cleanup now, regardless of the low-disk threshold.")
-            Button {
-                UserDefaults.standard.set("worktrees", forKey: "reviewSelectedSection")
-                openReview()
-                model.store.send(.worktrees(.reviewUnused))
-            } label: {
-                Label("Clean Unchanged Worktrees…", systemImage: "arrow.triangle.branch")
-                    .frame(maxWidth: .infinity)
+            if AppDistribution.supportsWorktrees {
+                Button {
+                    UserDefaults.standard.set("worktrees", forKey: "reviewSelectedSection")
+                    openReview()
+                    model.store.send(.worktrees(.reviewUnused))
+                } label: {
+                    Label("Clean Unchanged Worktrees…", systemImage: "arrow.triangle.branch")
+                        .frame(maxWidth: .infinity)
+                }
+                .modifier(DashboardActionStyle()).controlSize(.large)
+                .disabled(model.isBusy)
+                .help("Review eligible checkouts, ignored files and retained branches. Nothing is removed until you confirm.")
             }
-            .modifier(DashboardActionStyle()).controlSize(.large)
-            .disabled(model.isBusy)
-            .help("Review eligible checkouts, ignored files and retained branches. Nothing is removed until you confirm.")
             if model.isScanning || model.isAdvising {
                 Button("Cancel", action: model.cancelCurrentOperation)
                     .buttonStyle(.borderless).font(.callout)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 AgentReviewButton(model: model, compact: true)
+            }
+        }
+        .onAppear {
+            if AppDistribution.isMacAppStore {
+                authorizedFolderCount = SandboxBookmarkStore.shared.folders().count
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .diskSageAuthorizedFoldersChanged)) { _ in
+            if AppDistribution.isMacAppStore {
+                authorizedFolderCount = SandboxBookmarkStore.shared.folders().count
             }
         }
     }
@@ -169,7 +197,7 @@ private struct DashboardHeader: View {
 private struct DashboardFooter: View {
     let canQuit: Bool
     let openLogs: () -> Void
-    @AppStorage("automaticCleanupEnabled") private var automaticCleanupEnabled = true
+    @AppStorage("automaticCleanupEnabled") private var automaticCleanupEnabled = AppDistribution.defaultAutomaticCleanupEnabled
     @AppStorage("cleanupThresholdGiB") private var cleanupThresholdGiB = 15
 
     var body: some View {
