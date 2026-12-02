@@ -187,6 +187,7 @@ enum TrashDeletionService {
 
         var movedBytes: Int64 = 0
         var movedFiles = 0
+        var stagedEntries: [[String]] = []
         var lastActivityCheck = now()
         let uid = getuid()
         var rootFD: Int32 = -1
@@ -346,6 +347,7 @@ enum TrashDeletionService {
                 }
                 movedBytes += entry.stamp.allocated
                 movedFiles += 1
+                stagedEntries.append(entry.parts)
                 entryRemoved()
             }
 
@@ -360,6 +362,14 @@ enum TrashDeletionService {
                     try trash(stagingURL)
                     closeRoot(restoreMode: true)
                 } catch {
+                    restoreStagedFiles(
+                        stagedEntries: stagedEntries,
+                        rootFD: rootFD,
+                        stagingName: stagingName,
+                        candidate: candidate,
+                        anchorRoot: anchorRoot,
+                        uid: uid
+                    )
                     closeRoot(restoreMode: true)
                     throw stagingError
                 }
@@ -375,13 +385,125 @@ enum TrashDeletionService {
         // Keep rootFD writable (if we temporarily unlocked it) until stagingURL moves out to Trash,
         // then restore its original permissions before returning.
         if movedFiles > 0 {
-            try trash(stagingURL)
+            do {
+                try trash(stagingURL)
+            } catch {
+                restoreStagedFiles(
+                    stagedEntries: stagedEntries,
+                    rootFD: rootFD,
+                    stagingName: stagingName,
+                    candidate: candidate,
+                    anchorRoot: anchorRoot,
+                    uid: uid
+                )
+                closeRoot(restoreMode: true)
+                throw error
+            }
         } else if rootFD >= 0 {
             _ = unlinkat(rootFD, stagingName, AT_REMOVEDIR)
         }
         closeRoot(restoreMode: true)
 
         return CleanupRemoval(removedBytes: movedBytes, skippedFiles: snapshot.fileCount - entries.count)
+    }
+
+    private static func restoreStagedFiles(
+        stagedEntries: [[String]],
+        rootFD: Int32,
+        stagingName: String,
+        candidate: CleanupCandidate,
+        anchorRoot: URL,
+        uid: uid_t
+    ) {
+        guard !stagedEntries.isEmpty else { return }
+        let ownedRootFD: Int32
+        let shouldCloseOwnedRoot: Bool
+        if rootFD >= 0 {
+            ownedRootFD = rootFD
+            shouldCloseOwnedRoot = false
+        } else if let reopened = try? GeneratedFileDeleter.openVerifiedRoot(for: candidate, anchorRoot: anchorRoot) {
+            ownedRootFD = reopened
+            shouldCloseOwnedRoot = true
+        } else {
+            return
+        }
+        defer {
+            if shouldCloseOwnedRoot {
+                close(ownedRootFD)
+            }
+        }
+
+        var localRootOriginalMode: mode_t?
+        let stagingFD = openat(ownedRootFD, stagingName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard stagingFD >= 0 else { return }
+        defer {
+            if let localRootOriginalMode {
+                _ = fchmod(ownedRootFD, localRootOriginalMode)
+            }
+            close(stagingFD)
+        }
+
+        var stagedSubdirs = Set<[String]>()
+        for parts in stagedEntries.reversed() {
+            guard let name = parts.last, !name.isEmpty else { continue }
+            let parentParts = Array(parts.dropLast())
+            if !parentParts.isEmpty {
+                for length in 1...parentParts.count {
+                    stagedSubdirs.insert(Array(parentParts.prefix(length)))
+                }
+            }
+            guard let srcParentFD = openExistingSubdirectory(from: stagingFD, parts: parentParts) else { continue }
+            defer { if srcParentFD != stagingFD { close(srcParentFD) } }
+            guard let dstParentFD = try? GeneratedFileDeleter.openVerifiedParent(
+                from: ownedRootFD, parentParts: parentParts[...],
+                device: candidate.identity.device, uid: uid
+            ) else { continue }
+            var dstOriginalMode: mode_t?
+            defer {
+                if let dstOriginalMode {
+                    _ = fchmod(dstParentFD, dstOriginalMode)
+                }
+                close(dstParentFD)
+            }
+            var existing = stat()
+            guard fstatat(dstParentFD, name, &existing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+                continue
+            }
+            if renameat(srcParentFD, name, dstParentFD, name) != 0 {
+                if errno == EACCES, let original = makeOwnedDirectoryWritable(dstParentFD) {
+                    dstOriginalMode = original
+                    _ = renameat(srcParentFD, name, dstParentFD, name)
+                }
+            }
+        }
+
+        for dirParts in stagedSubdirs.sorted(by: { $0.count > $1.count }) {
+            guard let name = dirParts.last, !name.isEmpty else { continue }
+            let parentParts = Array(dirParts.dropLast())
+            guard let parentFD = openExistingSubdirectory(from: stagingFD, parts: parentParts) else { continue }
+            defer { if parentFD != stagingFD { close(parentFD) } }
+            _ = unlinkat(parentFD, name, AT_REMOVEDIR)
+        }
+
+        if unlinkat(ownedRootFD, stagingName, AT_REMOVEDIR) != 0, errno == EACCES {
+            if let original = makeOwnedDirectoryWritable(ownedRootFD) {
+                localRootOriginalMode = original
+                _ = unlinkat(ownedRootFD, stagingName, AT_REMOVEDIR)
+            }
+        }
+    }
+
+    private static func openExistingSubdirectory(from stagingRootFD: Int32, parts: [String]) -> Int32? {
+        if parts.isEmpty { return stagingRootFD }
+        var current = fcntl(stagingRootFD, F_DUPFD_CLOEXEC, 0)
+        guard current >= 0 else { return nil }
+        for component in parts {
+            let next = openat(current, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            close(current)
+            guard next >= 0 else { return nil }
+            current = next
+        }
+        return current
     }
 
     private static func openOrCreateStagingSubdirectory(from stagingRootFD: Int32, parts: [String]) throws -> Int32 {

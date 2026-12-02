@@ -289,6 +289,9 @@ struct SandboxMASCoreTests {
             anchorRoot: root
         ))
 
+        #expect(chmod(debugDir.path, 0o555) == 0)
+        defer { _ = chmod(debugDir.path, 0o755) }
+
         struct TrashFailure: Error, Equatable {}
         let trashCalls = LockIsolated<Int>(0)
         do {
@@ -309,6 +312,12 @@ struct SandboxMASCoreTests {
             Issue.record("Must not throw PartialCleanupFailure when trash fails after staging")
         } catch is TrashFailure {
             #expect(trashCalls.value == 1)
+            #expect(FileManager.default.fileExists(atPath: oldObject.path))
+            let remaining = try FileManager.default.contentsOfDirectory(atPath: build.path)
+            #expect(!remaining.contains(where: { $0.hasPrefix(".DiskSage-Trash-") }))
+            var info = stat()
+            #expect(lstat(debugDir.path, &info) == 0)
+            #expect(info.st_mode & 0o777 == 0o555)
         }
     }
 
@@ -362,6 +371,10 @@ struct SandboxMASCoreTests {
                 Issue.record("Must not report PartialCleanupFailure when staging trash fails")
             } catch is MidAbort {
                 #expect(trashCalls.value == 1)
+                #expect(FileManager.default.fileExists(atPath: debugDir.appending(path: "a.o").path))
+                #expect(FileManager.default.fileExists(atPath: debugDir.appending(path: "b.o").path))
+                let remaining = try FileManager.default.contentsOfDirectory(atPath: build.path)
+                #expect(!remaining.contains(where: { $0.hasPrefix(".DiskSage-Trash-") }))
             }
         }
 
