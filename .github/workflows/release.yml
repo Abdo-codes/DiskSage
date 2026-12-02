@@ -211,12 +211,6 @@ jobs:
             tap_auth_mode="token"
           fi
 
-          if [[ "${DRY_RUN:-false}" == "true" ]]; then
-            git ls-remote "$tap_remote" HEAD >/dev/null
-            echo "Verified Homebrew tap authentication for $HOMEBREW_TAP_REPOSITORY ($tap_auth_mode)."
-            exit 0
-          fi
-
           tap_dir="$(mktemp -d)"
           trap 'rm -rf "$tap_dir"' EXIT
           git clone "$tap_remote" "$tap_dir"
@@ -226,6 +220,12 @@ jobs:
           cd "$tap_dir"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            git push --dry-run origin HEAD
+            echo "Verified Homebrew tap write access for $HOMEBREW_TAP_REPOSITORY ($tap_auth_mode)."
+            exit 0
+          fi
 
           if [[ -z "$(git status --short -- Casks/disksage.rb)" ]]; then
             echo "Homebrew tap is already up to date."
