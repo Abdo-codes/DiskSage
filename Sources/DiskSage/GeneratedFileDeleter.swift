@@ -14,13 +14,18 @@ enum GeneratedFileDeleter {
     static func inspect(_ root: URL, name: String, category: CandidateCategory, rule: GeneratedCleanupRule,
                         activity: CleanupActivity, cutoff: Date = Date().addingTimeInterval(-GeneratedCleanupPolicy.minimumAge),
                         policy: SafetyPolicy = SafetyPolicy(), handsOffWholeFolders: Bool = false,
-                        maximumEntries: Int = GeneratedFileInventory.defaultMaximumEntries) throws -> CleanupCandidate? {
-        guard GeneratedCleanupScope.rule(for: root, home: policy.home) == rule else { return nil }
+                        maximumEntries: Int = GeneratedFileInventory.defaultMaximumEntries,
+                        anchorRoot: URL? = nil) throws -> CleanupCandidate? {
+        guard GeneratedCleanupScope.rule(for: root, home: policy.home, authorizedRoots: policy.authorizedRoots) == rule else { return nil }
         try activity.requireIdle(root, rule: rule)
+        let handsOff: (URL) -> Bool = handsOffWholeFolders
+            ? wholeFolderRule(activity: activity, cutoff: cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
+            : { _ in false }
         let inventory = try GeneratedFileInventory.read(root, rule: rule, cutoff: cutoff,
             activity: GeneratedActivityScope.of(root, rule: rule, home: policy.home),
-            handsOff: handsOffWholeFolders ? wholeFolderRule(activity: activity, cutoff: cutoff, home: policy.home) : { _ in false },
-            maximumEntries: maximumEntries)
+            handsOff: handsOff,
+            maximumEntries: maximumEntries,
+            anchorRoot: anchorRoot)
         guard inventory.bytes > 0 else { return nil }
         let snapshot = GeneratedCleanupSnapshot(rule: rule, cutoff: cutoff, digest: inventory.digest, fileCount: inventory.entries.count,
                                                 handsOffWholeFolders: handsOffWholeFolders ? true : nil,
@@ -34,9 +39,10 @@ enum GeneratedFileDeleter {
     }
 
     /// True when the whole-folder rule offers this folder. Only a scan that also offers whole folders uses it. The time comes from `cutoff`, so the scan and the deletion agree.
-    static func wholeFolderRule(activity: CleanupActivity, cutoff: Date, home: URL) -> (URL) -> Bool {
+    static func wholeFolderRule(activity: CleanupActivity, cutoff: Date, home: URL,
+                                authorizedRoots: [URL]? = nil) -> (URL) -> Bool {
         let now = cutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge)
-        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home) != nil }
+        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home, authorizedRoots: authorizedRoots) != nil }
     }
 
     /// Removes the scanned files that are still unchanged. Files that are new, changed or gone since the scan stay.
@@ -49,10 +55,12 @@ enum GeneratedFileDeleter {
         guard let snapshot = candidate.generatedSnapshot else { throw SecureDeletionError.identityChanged }
         let current = try activity()
         try current.requireIdle(candidate.url, rule: snapshot.rule)
+        let handsOff: (URL) -> Bool = snapshot.handsOffWholeFolders == true
+            ? wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
+            : { _ in false }
         let inventory = try GeneratedFileInventory.read(candidate.url, rule: snapshot.rule, cutoff: snapshot.cutoff,
             activity: GeneratedActivityScope.of(candidate.url, rule: snapshot.rule, home: policy.home),
-            handsOff: snapshot.handsOffWholeFolders == true
-                ? wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home) : { _ in false })
+            handsOff: handsOff)
         guard inventory.rootIdentity == candidate.identity else { throw SecureDeletionError.identityChanged }
         let entries = try unchangedEntries(inventory, snapshot: snapshot, size: candidate.size).sorted { lhs, rhs in
             let lhsParent = lhs.parts.dropLast()
@@ -182,8 +190,8 @@ enum GeneratedFileDeleter {
 
     /// The fresh entries that the scan also listed with the same path and stamp.
     /// A snapshot without fingerprints needs the whole inventory to match, as before.
-    private static func unchangedEntries(_ inventory: GeneratedFileInventory, snapshot: GeneratedCleanupSnapshot,
-                                         size: Int64) throws -> [GeneratedFileEntry] {
+    static func unchangedEntries(_ inventory: GeneratedFileInventory, snapshot: GeneratedCleanupSnapshot,
+                                 size: Int64) throws -> [GeneratedFileEntry] {
         if inventory.digest == snapshot.digest, inventory.entries.count == snapshot.fileCount, inventory.bytes == size {
             return inventory.entries
         }
@@ -193,7 +201,7 @@ enum GeneratedFileDeleter {
         return entries
     }
 
-    private static func directoryPath(of fd: Int32) -> String? {
+    static func directoryPath(of fd: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }
         let length = buffer.firstIndex(of: 0) ?? buffer.count
@@ -201,8 +209,8 @@ enum GeneratedFileDeleter {
         return String(decoding: bytes, as: UTF8.self)
     }
 
-    private static func openVerifiedRoot(for candidate: CleanupCandidate) throws -> Int32 {
-        let fd = try SecureFileDeleter.openDirectoryChain(Array(CleanupPath.fileURL(candidate.url).pathComponents.dropFirst()))
+    static func openVerifiedRoot(for candidate: CleanupCandidate, anchorRoot: URL? = nil) throws -> Int32 {
+        let fd = try SecureFileDeleter.openDirectoryChain(to: candidate.url, anchorRoot: anchorRoot)
         var info = stat()
         guard fstat(fd, &info) == 0,
               FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)) == candidate.identity else {
@@ -212,8 +220,8 @@ enum GeneratedFileDeleter {
         return fd
     }
 
-    private static func openVerifiedParent(from rootFD: Int32, parentParts: ArraySlice<String>,
-                                           device: UInt64, uid: uid_t) throws -> Int32 {
+    static func openVerifiedParent(from rootFD: Int32, parentParts: ArraySlice<String>,
+                                   device: UInt64, uid: uid_t) throws -> Int32 {
         var fd = fcntl(rootFD, F_DUPFD_CLOEXEC, 0)
         guard fd >= 0 else { throw SecureDeletionError.systemCall("Duplicating generated root", errno) }
         do {

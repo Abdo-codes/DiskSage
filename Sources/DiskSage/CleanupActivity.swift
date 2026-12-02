@@ -1,5 +1,6 @@
-import Foundation
+import AppKit
 import Darwin
+import Foundation
 
 struct CleanupActivity: Sendable {
     var paths: Set<String>
@@ -7,6 +8,9 @@ struct CleanupActivity: Sendable {
     static let idle = Self(paths: [])
 
     static func capture() throws -> Self {
+        #if MAC_APP_STORE
+        return captureSandboxed()
+        #else
         // A busy developer Mac prints more than 20 MB here, so the default limit is too small.
         let output = try WorktreeGitProcess().execute("/usr/sbin/lsof", ["-nP", "-F0pcn"], outputLimit: WorktreeActivity.lsofOutputLimit)
         guard output.code == 0 else { throw FeatureFailure(message: "Active files could not be checked. Nothing was deleted.") }
@@ -28,6 +32,59 @@ struct CleanupActivity: Sendable {
         // A build between compile steps has no open files in its output folder, but still names it.
         paths.formUnion(try ProcessArgumentPaths.capture())
         return Self(paths: paths, commands: commands)
+        #endif
+    }
+
+    /// App Sandbox-safe running application check using `NSWorkspace.shared.runningApplications`
+    /// without invoking `/usr/sbin/lsof` or inspecting other processes via `proc_pidinfo`.
+    static func captureSandboxed(runningApps: [String]? = nil) -> Self {
+        var commands = Set<String>()
+        if let runningApps {
+            for app in runningApps where !app.isEmpty {
+                commands.insert(app)
+                addMappedCommands(forNameOrBundle: app, into: &commands)
+            }
+            return Self(paths: [], commands: commands)
+        }
+        for app in NSWorkspace.shared.runningApplications {
+            if let name = app.localizedName, !name.isEmpty {
+                commands.insert(name)
+                addMappedCommands(forNameOrBundle: name, into: &commands)
+            }
+            if let exec = app.executableURL?.lastPathComponent, !exec.isEmpty {
+                commands.insert(exec)
+                addMappedCommands(forNameOrBundle: exec, into: &commands)
+            }
+            if let bundleID = app.bundleIdentifier, !bundleID.isEmpty {
+                addMappedCommands(forNameOrBundle: bundleID, into: &commands)
+            }
+        }
+        return Self(paths: [], commands: commands)
+    }
+
+    private static func addMappedCommands(forNameOrBundle identifier: String, into commands: inout Set<String>) {
+        switch identifier.lowercased() {
+        case "com.apple.dt.xcode", "xcode":
+            commands.formUnion(["Xcode", "xcodebuild", "sourcekit-lsp", "swift-build", "swift-package"])
+        case "com.apple.iphonesimulator", "simulator":
+            commands.insert("Simulator")
+        case "com.microsoft.vscode", "visual studio code", "electron", "code":
+            commands.insert("Code")
+        case "com.todesktop.230313mzl4w4u92", "cursor":
+            commands.insert("Cursor")
+        case "com.exafunction.windsurf", "windsurf":
+            commands.insert("Windsurf")
+        case "com.anthropic.claudefordesktop", "claude":
+            commands.insert("Claude")
+        case "com.tinyspeck.slackmacgap", "slack":
+            commands.insert("Slack")
+        case "com.hnc.discord", "discord":
+            commands.insert("Discord")
+        case "com.postmanlabs.mac", "postman":
+            commands.insert("Postman")
+        default:
+            break
+        }
     }
 
     func contains(_ root: URL, rule: GeneratedCleanupRule? = nil) -> Bool {
@@ -35,6 +92,13 @@ struct CleanupActivity: Sendable {
         if paths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) { return true }
         if rule == .goBuild || rule == .goDownloads {
             return !commands.isDisjoint(with: ["go", "compile", "link", "gopls"])
+        }
+        if rule == .browserCache {
+            let appFolder = CleanupPath.fileURL(root).deletingLastPathComponent().lastPathComponent
+            if GeneratedCleanupScope.apps.contains(appFolder),
+               commands.contains(where: { $0.caseInsensitiveCompare(appFolder) == .orderedSame }) {
+                return true
+            }
         }
         return false
     }

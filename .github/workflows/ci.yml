@@ -24,3 +24,5 @@ jobs:
         run: swift test --no-parallel
       - name: Build app bundle
         run: ./Scripts/build-app.sh release
+      - name: Verify Mac App Store build
+        run: swift build -Xswiftc -DMAC_APP_STORE

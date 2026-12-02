@@ -45,7 +45,8 @@ enum TemporaryBuildInspector {
 
     /// A whole-folder candidate, or nil when the folder is in use, too new, holds Git data, or fails the policy.
     static func inspect(_ url: URL, activity: CleanupActivity, now: Date = Date(),
-                        home: URL = FileManager.default.homeDirectoryForCurrentUser) -> CleanupCandidate? {
+                        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                        authorizedRoots: [URL]? = nil) -> CleanupCandidate? {
         let url = CleanupPath.fileURL(url)
         guard let kind = TemporaryBuildOutput.kind(of: url, home: home), !activity.contains(url),
               let survey = try? survey(url, kind: kind), survey.bytes > 0 else { return nil }
@@ -57,7 +58,7 @@ enum TemporaryBuildInspector {
         let candidate = CleanupCandidate(url: url, name: name, category: TemporaryBuildOutput.category(kind),
             size: survey.bytes, risk: risk, reason: reason(kind, survey, now: now, orphanedWorkspace: orphaned),
             identity: FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)), deletionMode: .item)
-        guard (try? SafetyPolicy(home: home, now: now).validate(candidate)) != nil else { return nil }
+        guard (try? SafetyPolicy(home: home, now: now, authorizedRoots: authorizedRoots).validate(candidate)) != nil else { return nil }
         return candidate
     }
 
@@ -129,8 +130,12 @@ enum TemporaryBuildInspector {
     }
 
     private static func survey(_ url: URL, kind: TemporaryBuildOutput.Kind) throws -> FolderSurvey {
+        #if MAC_APP_STORE
+        return try FolderSurvey.read(url, gitAllowedUnder: [])
+        #else
         let result = try FolderSurvey.read(url, gitAllowedUnder: TemporaryBuildOutput.gitAllowedUnder(kind))
         try SwiftPMCheckoutGuard.verify(url, kind: kind)
         return result
+        #endif
     }
 }

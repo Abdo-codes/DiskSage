@@ -4,12 +4,15 @@ import SwiftUI
 
 @main
 struct DiskSageApp {
+    #if !MAC_APP_STORE
     static func isMCPLaunch(_ arguments: [String]) -> Bool {
         DiskSageCLI.parse(arguments) == nil && arguments.first == "--mcp"
     }
+    #endif
 
     @MainActor
     static func main() {
+        #if !MAC_APP_STORE
         let arguments = Array(CommandLine.arguments.dropFirst())
         if let command = DiskSageCLI.parse(arguments) {
             DiskSageCLI.writeAndExit(DiskSageCLI.runSynchronously(command))
@@ -18,8 +21,14 @@ struct DiskSageApp {
             MCPServer().run()
             return
         }
+        #endif
         let app = NSApplication.shared
+        #if MAC_APP_STORE
+        let showOnboarding = !UserDefaults.standard.bool(forKey: MCPOnboardingPreferences.completionKey)
+            && SandboxBookmarkStore.shared.folders().isEmpty
+        #else
         let showOnboarding = MCPOnboardingPreferences.shouldAutoShow(hasExistingData: MCPOnboardingPreferences.hasExistingData)
+        #endif
         let delegate = DiskSageAppDelegate(model: AppModel(), showOnboardingAtLaunch: showOnboarding)
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
@@ -75,6 +84,7 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
             UserDefaults.standard.set("caches", forKey: "reviewSelectedSection")
             self.showReview()
         }
+        #if !MAC_APP_STORE
         do {
             let server = try AgentToolServer { [weak self] request in
                 self?.model.handleAgentToolRequest(request) ?? AgentToolReply(error: "DiskSage is shutting down.")
@@ -83,6 +93,7 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
         } catch {
             model.agentToolConnectionError = error.localizedDescription
         }
+        #endif
         dashboard = DashboardPanelController(model: model,
             openReview: { [weak self] in self?.showReview() },
             openSettings: { [weak self] in self?.showSettings() },
@@ -96,7 +107,13 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
             button.action = #selector(toggleDashboard(_:))
         }
         statusItem = item
-        if showOnboardingAtLaunch { showOnboarding(startAt: .welcome) }
+        if showOnboardingAtLaunch {
+            #if MAC_APP_STORE
+            showOnboarding()
+            #else
+            showOnboarding(startAt: .welcome)
+            #endif
+        }
     }
 
     @objc private func recheckDiskSpace() {
@@ -304,6 +321,23 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
         showSettings()
     }
 
+    #if MAC_APP_STORE
+    private func showOnboarding(startAtFolders: Bool = false) {
+        dashboard?.hide()
+        let window = onboardingWindow ?? makeWindow(title: "DiskSage Setup", width: 640, height: 600, resizable: true)
+        window.delegate = self
+        HostedWindowSizing.configure(window, content: SandboxOnboardingView(model: model,
+            initialStep: startAtFolders ? .folders : .welcome,
+            finish: { [weak self] in self?.finishOnboarding() }, openGeneralSettings: { [weak self] in
+                self?.finishOnboarding()
+                UserDefaults.standard.set("general", forKey: "settingsSelectedTab")
+                self?.showSettings()
+            }), minimum: NSSize(width: 600, height: 500), preferred: NSSize(width: 640, height: 600), frameName: "Onboarding")
+        onboardingWindow = window
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    #else
     private func showOnboarding(startAt step: MCPOnboardingView.Step = .connect) {
         dashboard?.hide()
         let window = onboardingWindow ?? makeWindow(title: "DiskSage Setup", width: 640, height: 600, resizable: true)
@@ -318,6 +352,7 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+    #endif
 
     private func finishOnboarding() {
         MCPOnboardingPreferences.complete()
@@ -368,14 +403,20 @@ final class DiskSageAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemVali
     @objc private func openToolWindow(_ notification: Notification) {
         switch notification.object as? String {
         case "review": UserDefaults.standard.set("caches", forKey: "reviewSelectedSection"); showReview()
-        case "worktrees": UserDefaults.standard.set("worktrees", forKey: "reviewSelectedSection"); showReview()
+        case "worktrees":
+            UserDefaults.standard.set(AppDistribution.supportsWorktrees ? "worktrees" : "caches", forKey: "reviewSelectedSection")
+            showReview()
         case "history": showHistory()
         case "settings": showSettings()
+        case "folders":
+            UserDefaults.standard.set(AppDistribution.isMacAppStore ? "folders" : "general", forKey: "settingsSelectedTab")
+            showSettings()
         case "tools":
-            UserDefaults.standard.set("mcp", forKey: "settingsSelectedTab")
+            UserDefaults.standard.set(AppDistribution.isMacAppStore ? "folders" : "mcp", forKey: "settingsSelectedTab")
             showSettings()
         case "schedules", "agent", "mcp", "general", "about":
-            UserDefaults.standard.set(notification.object as? String, forKey: "settingsSelectedTab")
+            let requested = notification.object as? String ?? "general"
+            UserDefaults.standard.set(AppDistribution.isMacAppStore && requested == "mcp" ? "folders" : requested, forKey: "settingsSelectedTab")
             showSettings()
         case "onboarding": showOnboarding()
         case "dashboard":

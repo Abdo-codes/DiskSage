@@ -48,19 +48,21 @@ struct ProjectCacheRulesSettingsView: View {
             Stepper("Project quiet period: \(quietHours) \(quietHours == 1 ? "hour" : "hours")",
                     value: $quietHours, in: ProjectCacheRulesLoader.editableQuietHoursRange)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Extra project folders, one per line")
-                    Spacer()
-                    Button("Add Folder…", systemImage: "folder.badge.plus", action: addProjectFolders)
-                }
-                TextEditor(text: $extraRootsText)
-                    .font(.body.monospaced())
-                    .frame(minHeight: 52)
-                if !invalidRoots.isEmpty {
-                    Text("Use folders under ~ (excluding ~/Library and symlinks): \(invalidRoots.joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(.red)
+            if !AppDistribution.isMacAppStore {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Extra project folders, one per line")
+                        Spacer()
+                        Button("Add Folder…", systemImage: "folder.badge.plus", action: addProjectFolders)
+                    }
+                    TextEditor(text: $extraRootsText)
+                        .font(.body.monospaced())
+                        .frame(minHeight: 52)
+                    if !invalidRoots.isEmpty {
+                        Text("Use folders under ~ (excluding ~/Library and symlinks): \(invalidRoots.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
 
@@ -105,7 +107,9 @@ struct ProjectCacheRulesSettingsView: View {
         } header: {
             Text("Project Cache Rules")
         } footer: {
-            Text("Saved to \(ProjectCacheRulesLoader.configURL().path). Built-in roots (~/Developer, ~/Documents/Codex, and mise-tracked projects) plus Git-ignore, zero-tracked-file, nested-Git, and Keep checks always remain enforced.")
+            Text(AppDistribution.isMacAppStore
+                 ? "Saved to \(ProjectCacheRulesLoader.configURL().path). Rules apply inside folders you authorize in Settings → Folders, with nested-Git and Keep checks always enforced."
+                 : "Saved to \(ProjectCacheRulesLoader.configURL().path). Built-in roots (~/Developer, ~/Documents/Codex, and mise-tracked projects) plus Git-ignore, zero-tracked-file, nested-Git, and Keep checks always remain enforced.")
         }
         .onAppear {
             if !isLoaded || !isDirty {
@@ -248,7 +252,7 @@ struct ProjectCacheRulesSettingsView: View {
     }
 
     private func normalizedRootKey(_ entry: String) -> String {
-        let home = CleanupPath.fileURL(FileManager.default.homeDirectoryForCurrentUser).path
+        let home = CleanupPath.fileURL(AppDistribution.realHomeDirectory()).path
         let expanded = entry.hasPrefix("~/") ? home + entry.dropFirst(1) : entry
         return CleanupPath.fileURL(URL(fileURLWithPath: expanded)).path
             .precomposedStringWithCanonicalMapping.lowercased()

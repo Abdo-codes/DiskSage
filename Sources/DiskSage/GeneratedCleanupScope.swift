@@ -40,13 +40,22 @@ enum GeneratedCleanupScope {
         return MiseProjectDiscovery.uniqueSorted(builtIn + extra + miseRoots)
     }
 
-    static func rule(for url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                     miseEnv: MiseProjectDiscovery.Environment? = nil) -> GeneratedCleanupRule? {
+    static func rule(for url: URL, home: URL = AppDistribution.realHomeDirectory(),
+                     miseEnv: MiseProjectDiscovery.Environment? = nil,
+                     authorizedRoots: [URL]? = nil) -> GeneratedCleanupRule? {
         let root = CleanupPath.fileURL(url), home = CleanupPath.fileURL(home)
         if let fixed = fixedLocations(home: home).first(where: { $0.0 == root }) { return fixed.2 }
         guard !root.pathComponents.contains(where: GeneratedCleanupPolicy.protected),
-              discoveryRoots(home: home, miseEnv: miseEnv).contains(where: { root.path.hasPrefix($0.path + "/") }),
               isBuildDirectory(root) else { return nil }
+        if let authorizedRoots {
+            let inAuthorizedRoot = authorizedRoots.map(CleanupPath.fileURL).contains {
+                root.path == $0.path || root.path.hasPrefix($0.path + "/")
+            }
+            return inAuthorizedRoot ? .buildArtifacts : nil
+        }
+        guard discoveryRoots(home: home, miseEnv: miseEnv).contains(where: { root.path.hasPrefix($0.path + "/") }) else {
+            return nil
+        }
         return .buildArtifacts
     }
 

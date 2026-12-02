@@ -41,14 +41,73 @@ struct CleanupService: Sendable {
     let writeEvent: WriteEvent
 
     init(logger: CleanupLogger = .shared, maximumWorkers: Int = 4,
-         home: URL = FileManager.default.homeDirectoryForCurrentUser,
+         home: URL = AppDistribution.realHomeDirectory(),
          now: @escaping @Sendable () -> Date = Date.init,
          activity: @escaping @Sendable () throws -> CleanupActivity = { try CleanupActivity.capture() },
-         remove: Remove? = nil, writeEvent: WriteEvent? = nil) {
+         remove: Remove? = nil, writeEvent: WriteEvent? = nil,
+         bookmarkStore: SandboxBookmarkStore = .shared,
+         trash: @escaping TrashDeletionService.TrashHandler = TrashDeletionService.defaultTrash) {
         let home = CleanupPath.fileURL(home)
         self.logger = logger
         self.maximumWorkers = min(4, max(1, maximumWorkers))
         self.remove = remove ?? { candidate, entryRemoved in
+            #if MAC_APP_STORE
+            return try bookmarkStore.withAccess(to: candidate.url) { grantedRoot in
+                let wholeFolder = candidate.deletionMode == .item && TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil
+                let ecosystemCache = candidate.deletionMode == .contents && EcosystemCacheInventory.matching(candidate.url, home: home) != nil
+                let currentDate = now()
+                let policy = SafetyPolicy(home: home, now: currentDate, authorizedRoots: [grantedRoot])
+                try policy.validate(candidate)
+                if candidate.deletionMode == .generatedFiles {
+                    return try TrashDeletionService.trashGeneratedFiles(
+                        candidate, policy: policy, activity: activity, anchorRoot: grantedRoot,
+                        now: now, entryRemoved: entryRemoved, trash: trash
+                    )
+                } else if candidate.deletionMode == .simulatorDevice || candidate.deletionMode == .simulatorRuntime || candidate.deletionMode == .toolCommand || candidate.deletionMode == .simulatorDevices {
+                    throw SafetyPolicyError.refused("This cleanup mode is not available in the Mac App Store version.")
+                } else if candidate.deletionMode == .projectCache {
+                    let currentActivity = try activity()
+                    try currentActivity.requireIdle(candidate.url)
+                    let activeRules = ProjectCacheRulesLoader.current()
+                    guard let match = activeRules.matchDirectory(candidate.url, under: grantedRoot) else {
+                        throw SafetyPolicyError.refused("The folder no longer matches a project cache rule. Scan again.")
+                    }
+                    if let violation = try ProjectCacheRules.refuseInsideViolation(in: candidate.url, patterns: match.refuseInside) {
+                        throw SafetyPolicyError.refused("Refused project cache containing \(violation).")
+                    }
+                    let survey = try FolderSurvey.read(candidate.url, gitAllowedUnder: [])
+                    guard survey.idle(at: currentDate) >= activeRules.quietHours * 3_600 else {
+                        throw FeatureFailure(message: "The project cache changed recently. Scan again after it is quiet.")
+                    }
+                    try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                } else {
+                    let currentActivity = try activity()
+                    try currentActivity.requireIdle(candidate.url)
+                    if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
+                        try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                    } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
+                        guard let kind = TemporaryBuildOutput.kind(of: candidate.url, home: home) else {
+                            throw FeatureFailure(message: "The folder no longer looks like build output. Scan again.")
+                        }
+                        if kind == .xcodeProjectBuild {
+                            let survey = try FolderSurvey.read(candidate.url, gitAllowedUnder: [])
+                            guard let risk = TemporaryBuildInspector.risk(kind, survey, now: currentDate, orphanedWorkspace: false),
+                                  risk <= candidate.risk else {
+                                throw FeatureFailure(message: "The folder changed after the scan. Scan again.")
+                            }
+                        } else {
+                            try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                        }
+                    }
+                    if candidate.deletionMode == .contents {
+                        try TrashDeletionService.trashContents(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                    } else {
+                        try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                    }
+                }
+                return nil
+            }
+            #else
             // Read the kind before the policy check. A folder that stops matching after the check,
             // such as older device symbols whose newer version was deleted, still gets the full check and fails it.
             let wholeFolder = candidate.deletionMode == .item && TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil
@@ -78,6 +137,7 @@ struct CleanupService: Sendable {
                 try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
             }
             return nil
+            #endif
         }
         self.writeEvent = writeEvent ?? { try logger.append($0) }
     }
@@ -160,6 +220,32 @@ enum SecureFileDeleter {
         let original = info.st_mode & 0o7777
         guard fchmod(fd, original | S_IWUSR) == 0 else { return nil }
         return original
+    }
+
+    static func openDirectoryChain(to target: URL, anchorRoot: URL? = nil) throws -> Int32 {
+        let canonical = CleanupPath.fileURL(target)
+        guard let anchorRoot else {
+            return try openDirectoryChain(Array(canonical.pathComponents.dropFirst()))
+        }
+        let anchor = CleanupPath.fileURL(anchorRoot)
+        guard canonical.path == anchor.path || canonical.path.hasPrefix(anchor.path + "/") else {
+            throw SafetyPolicyError.refused("The target path is outside its authorized folder.")
+        }
+        var currentFD = open(anchor.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard currentFD >= 0 else {
+            throw SecureDeletionError.systemCall("Opening authorized folder \(anchor.path)", errno)
+        }
+        for component in canonical.pathComponents.dropFirst(anchor.pathComponents.count) {
+            let nextFD = openat(currentFD, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if nextFD < 0 {
+                let code = errno
+                close(currentFD)
+                throw SecureDeletionError.systemCall("Opening path component \(component)", code)
+            }
+            close(currentFD)
+            currentFD = nextFD
+        }
+        return currentFD
     }
 
     static func openDirectoryChain(_ components: [String]) throws -> Int32 {

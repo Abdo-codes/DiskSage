@@ -10,18 +10,34 @@ struct AboutView: View {
             Section {
                 AboutIdentity(information: information, icon: icon)
             }
-            Section("Get started") {
-                Text("Use DiskSage on its own, or connect Claude Code, Codex, or another MCP client. No skill package is required.")
-                Button("Connect an agent…", systemImage: "point.3.connected.trianglepath.dotted") {
-                    NotificationCenter.default.post(name: .diskSageOpenWindow, object: "onboarding")
+            if AppDistribution.isMacAppStore {
+                Section("Authorized folders") {
+                    Text("DiskSage only inspects folders you explicitly grant access to.")
+                    Button("Authorize folders…", systemImage: "folder.badge.gearshape") {
+                        NotificationCenter.default.post(name: .diskSageOpenWindow, object: "onboarding")
+                    }
                 }
-            }
-            AboutResources()
-            Section("Privacy & cleanup") {
-                Text("Scanning and cleanup run on this Mac. Built-in advisors receive metadata only with your consent. Connected MCP clients can review paths, schedules, and logs under your permissions.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Text("Cleanup permanently deletes files instead of moving them to the Trash.")
-                    .font(.caption).foregroundStyle(.secondary)
+                AboutResources()
+                Section("Privacy & cleanup") {
+                    Text("Scanning and cleanup run 100% offline on this Mac inside macOS App Sandbox. No CLI tools, background agents, or remote servers are used.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("Cleaned items are moved to the Trash so you can recover them if needed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Section("Get started") {
+                    Text("Use DiskSage on its own, or connect Claude Code, Codex, or another MCP client. No skill package is required.")
+                    Button("Connect an agent…", systemImage: "point.3.connected.trianglepath.dotted") {
+                        NotificationCenter.default.post(name: .diskSageOpenWindow, object: "onboarding")
+                    }
+                }
+                AboutResources()
+                Section("Privacy & cleanup") {
+                    Text("Scanning and cleanup run on this Mac. Built-in advisors receive metadata only with your consent. Connected MCP clients can review paths, schedules, and logs under your permissions.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Text("Cleanup permanently deletes files instead of moving them to the Trash.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

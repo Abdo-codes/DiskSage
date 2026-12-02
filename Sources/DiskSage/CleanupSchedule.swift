@@ -29,6 +29,7 @@ struct CleanupSchedule: Codable, Equatable, Identifiable, Sendable {
     var lastResult: String?
     var timeZoneIdentifier = TimeZone.current.identifier
     var revision: UInt64 = 0
+    var bookmarkData: Data? = nil
 
     func nextOccurrence(after date: Date, calendar: Calendar = .current) -> Date? {
         guard (0...23).contains(hour), (0...59).contains(minute), (1...7).contains(weekday) else { return nil }

@@ -75,6 +75,11 @@ enum ProjectCacheRulesLoader {
     static func configURL(home: URL = FileManager.default.homeDirectoryForCurrentUser,
                           env: [String: String]? = nil) -> URL {
         let canonicalHome = CleanupPath.fileURL(home)
+        #if MAC_APP_STORE
+        if env == nil, canonicalHome == CleanupPath.fileURL(FileManager.default.homeDirectoryForCurrentUser) {
+            return canonicalHome.appending(path: "Library/Application Support/DiskSage/rules.json")
+        }
+        #endif
         let effectiveEnv = env ?? (canonicalHome == CleanupPath.fileURL(FileManager.default.homeDirectoryForCurrentUser)
             ? ProcessInfo.processInfo.environment : [:])
         if let xdg = effectiveEnv["XDG_CONFIG_HOME"], !xdg.isEmpty {

@@ -18,6 +18,9 @@ struct AgentReadinessClient: Sendable {
     var ollamaModels: @Sendable () async throws -> [OllamaModel] = { try await OllamaAdvisor().availableModels() }
 
     func check(_ configuration: AgentConfiguration) async -> AgentReadiness {
+        if AppDistribution.isMacAppStore && configuration.provider != .apple {
+            return .unavailable("Only Apple on-device review is available in the Mac App Store version.")
+        }
         switch configuration.provider {
         case .codex, .claude:
             return executableFound(configuration) ? .ready

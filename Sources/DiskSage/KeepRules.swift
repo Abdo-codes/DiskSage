@@ -16,7 +16,7 @@ struct KeepRules: Sendable, Equatable {
 
     /// Paths: one per line, absolute or starting with `~/`. Simulator names: patterns, one per line or comma-separated.
     static func parse(paths: String, simulatorNames: String,
-                      home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self {
+                      home: URL = AppDistribution.realHomeDirectory()) -> Self {
         let home = CleanupPath.fileURL(home).path
         let kept = lines(paths, separators: "\n").compactMap { line -> String? in
             let expanded = line.hasPrefix("~/") ? home + line.dropFirst(1) : line
@@ -30,7 +30,7 @@ struct KeepRules: Sendable, Equatable {
 
     /// Invalid lines, so Settings can reject them instead of ignoring them.
     static func invalidPaths(_ text: String,
-                             home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
+                             home: URL = AppDistribution.realHomeDirectory()) -> [String] {
         let homePath = CleanupPath.fileURL(home).path
         return lines(text, separators: "\n").filter { line in
             guard line.hasPrefix("/") || line.hasPrefix("~/") else { return true }
@@ -40,7 +40,7 @@ struct KeepRules: Sendable, Equatable {
         }
     }
 
-    static func displayPath(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+    static func displayPath(_ url: URL, home: URL = AppDistribution.realHomeDirectory()) -> String {
         let canonicalHome = CleanupPath.fileURL(home)
         let canonicalTarget = CleanupPath.fileURL(url)
         let homePath = canonicalHome.path
@@ -56,7 +56,7 @@ struct KeepRules: Sendable, Equatable {
         let unsupported: [URL]
     }
 
-    static func canRepresent(_ url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+    static func canRepresent(_ url: URL, home: URL = AppDistribution.realHomeDirectory()) -> Bool {
         let canonicalHome = CleanupPath.fileURL(home)
         let canonical = CleanupPath.fileURL(url).path
         guard !canonical.isEmpty, canonical != "/", canonical != canonicalHome.path else { return false }
@@ -69,7 +69,7 @@ struct KeepRules: Sendable, Equatable {
     }
 
     static func append(urls: [URL], to existingText: String,
-                       home: URL = FileManager.default.homeDirectoryForCurrentUser) -> AppendResult {
+                       home: URL = AppDistribution.realHomeDirectory()) -> AppendResult {
         let canonicalHome = CleanupPath.fileURL(home)
         var existingLines = lines(existingText, separators: "\n")
         var seenKeys = Set(existingLines.compactMap { line -> String? in
@@ -94,13 +94,13 @@ struct KeepRules: Sendable, Equatable {
     }
 
     static func appending(urls: [URL], to existingText: String,
-                          home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
+                          home: URL = AppDistribution.realHomeDirectory()) -> String {
         append(urls: urls, to: existingText, home: home).text
     }
 
     @discardableResult
     static func keep(_ urls: [URL], defaults: UserDefaults = .standard,
-                     home: URL = FileManager.default.homeDirectoryForCurrentUser) -> AppendResult {
+                     home: URL = AppDistribution.realHomeDirectory()) -> AppendResult {
         let existing = defaults.string(forKey: pathsKey) ?? ""
         let result = append(urls: urls, to: existing, home: home)
         guard !result.added.isEmpty, result.text != existing else { return result }

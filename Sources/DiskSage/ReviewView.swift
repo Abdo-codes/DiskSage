@@ -10,15 +10,17 @@ struct ReviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Cleanup section", selection: $section) {
-                Text("Caches & Generated Files").tag("caches")
-                Text("Git Worktrees").tag("worktrees")
+            if AppDistribution.supportsWorktrees {
+                Picker("Cleanup section", selection: $section) {
+                    Text("Caches & Generated Files").tag("caches")
+                    Text("Git Worktrees").tag("worktrees")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 460)
+                .padding(12)
+                Divider()
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 460)
-            .padding(12)
-            Divider()
-            if section == "worktrees" {
+            if AppDistribution.supportsWorktrees && section == "worktrees" {
                 WorktreeReviewView(model: model)
             } else {
                 CacheReviewView(model: model, query: $query, riskFilter: $riskFilter,

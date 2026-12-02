@@ -15,6 +15,9 @@ enum ReviewRiskFilter: String, CaseIterable, Identifiable {
 enum ReviewCategoryFilter: String, CaseIterable, Identifiable {
     case all, build, cache, simulator, archive
     var id: Self { self }
+    static var availableCases: [Self] {
+        AppDistribution.supportsSimulators ? allCases : allCases.filter { $0 != .simulator }
+    }
     var title: String {
         switch self {
         case .all: "All categories"
