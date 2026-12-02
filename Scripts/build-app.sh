@@ -17,9 +17,14 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 cd "$project_dir"
-swift build -c "$configuration"
+build_flags=(-c "$configuration")
+if [[ "${UNIVERSAL:-0}" == "1" ]]; then
+  build_flags+=(--arch arm64 --arch x86_64)
+fi
 
-binary_path=$(swift build -c "$configuration" --show-bin-path)/DiskSage
+swift build "${build_flags[@]}"
+
+binary_path=$(swift build "${build_flags[@]}" --show-bin-path)/DiskSage
 app_path="$project_dir/.build/$configuration/DiskSage.app"
 contents_path="$app_path/Contents"
 
@@ -40,6 +45,14 @@ if [[ -f "$contents_path/Resources/Assets.car" ]]; then
   /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string AppIcon" "$contents_path/Info.plist" >/dev/null
 fi
 plutil -lint "$contents_path/Info.plist" >/dev/null
-codesign --force --deep --sign - "$app_path"
+
+sign_identity=${CODE_SIGN_IDENTITY:--}
+if [[ "$sign_identity" == "-" ]]; then
+  codesign --force --deep --sign - "$app_path"
+else
+  codesign --force --options runtime --timestamp --sign "$sign_identity" "$contents_path/MacOS/DiskSage"
+  codesign --force --options runtime --timestamp --sign "$sign_identity" "$app_path"
+  codesign --verify --deep --strict --verbose=2 "$app_path"
+fi
 
 printf 'Built %s\n' "$app_path"

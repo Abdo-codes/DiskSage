@@ -26,3 +26,11 @@ jobs:
         run: ./Scripts/build-app.sh release
       - name: Verify Mac App Store build
         run: swift build -Xswiftc -DMAC_APP_STORE
+      - name: Verify Homebrew release scripts
+        run: |
+          bash -n Scripts/build-app.sh Scripts/render-homebrew-cask.sh Scripts/package-release.sh
+          version=$(tr -d '[:space:]' < VERSION)
+          tmp_cask=$(mktemp "${TMPDIR:-/tmp}/disksage-cask-XXXXXX.rb")
+          trap 'rm -f "$tmp_cask"' EXIT
+          ./Scripts/render-homebrew-cask.sh "$version" 0000000000000000000000000000000000000000000000000000000000000000 "$tmp_cask"
+          ruby -c "$tmp_cask"

@@ -2,5 +2,6 @@
 .swiftpm/
 .DS_Store
 DerivedData/
+dist/
 *.xcodeproj/xcuserdata/
 DiskSage.xcodeproj/

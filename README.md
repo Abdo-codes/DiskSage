@@ -47,6 +47,14 @@ scanner and deletion policy remain in control of filesystem access.
 - **Optional advisors:** see [Agent choices](#agent-choices). No advisor is required
   to scan, review, or clean files.
 
+### Install with Homebrew
+
+```sh
+brew install --cask Abdo-codes/tap/disksage
+```
+
+This installs `DiskSage.app` in `/Applications` and links the read-only `disksage` CLI binary. See [docs/HOMEBREW.md](docs/HOMEBREW.md) for tap and notarized release details.
+
 ### Build and open
 
 ```sh
@@ -71,9 +79,7 @@ Click the DiskSage menu-bar icon, scan, and choose **Review items**. Reopening
 DiskSage from Applications also reveals the dashboard. To use launch at login or
 connect external agents, copy the built app to `/Applications/DiskSage.app`.
 
-Local builds are ad-hoc signed, not Developer ID signed or notarized. The tagged
-release workflow packages an app ZIP and SHA-256 checksum; a notarized installer
-is not part of the current build pipeline.
+Local builds from `./Scripts/build-app.sh release` are ad-hoc signed, not Developer ID signed or notarized. Tagged releases use `./Scripts/package-release.sh` to build a Developer ID signed, notarized universal app ZIP, SHA-256 checksum, and Homebrew cask; see [docs/HOMEBREW.md](docs/HOMEBREW.md).
 
 ## What DiskSage scans
 
