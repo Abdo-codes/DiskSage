@@ -23,8 +23,8 @@ targets:
         PRODUCT_NAME: DiskSage
         PRODUCT_MODULE_NAME: DiskSage
         PRODUCT_BUNDLE_IDENTIFIER: com.abdoeaita.DiskSage
-        MARKETING_VERSION: "0.3.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "2"
         DEVELOPMENT_TEAM: 85R85ZNGEX
         CODE_SIGN_STYLE: Automatic
         ENABLE_HARDENED_RUNTIME: YES
