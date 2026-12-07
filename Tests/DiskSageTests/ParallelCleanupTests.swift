@@ -98,6 +98,13 @@ struct ParallelCleanupTests {
         let alias = CleanupCandidate(url: sameInode.url, name: "alias", category: .build, size: 0, risk: .low,
             reason: "Fixture", identity: measured.identity)
         #expect(CleanupScheduler.conflicts(measured, alias))
+
+        let claudeRoot = TemporaryBuildOutput.claudeRoot.path
+        let s1a = candidate("s1a", path: "\(claudeRoot)/proj/sess-1/scratchpad/a/.build")
+        let s1b = candidate("s1b", path: "\(claudeRoot)/proj/sess-1/scratchpad/b/.build")
+        let s2a = candidate("s2a", path: "\(claudeRoot)/proj/sess-2/scratchpad/a/.build")
+        #expect(CleanupScheduler.conflicts(s1a, s1b))
+        #expect(!CleanupScheduler.conflicts(s1a, s2a))
     }
 
     private func candidate(_ name: String, path: String? = nil, mode: DeletionMode = .item) -> CleanupCandidate {

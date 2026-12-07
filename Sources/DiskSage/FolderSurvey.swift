@@ -16,10 +16,19 @@ struct FolderSurvey: Sendable {
     ///   such as SwiftPM clones in a DerivedData `SourcePackages` folder.
     ///   Git data anywhere else fails the survey, because it can be someone's work.
     ///   Pass nil to read only size and dates.
-    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], maximumEntries: Int = 1_000_000) throws -> Self {
+    /// - Parameter ignoringDirectoryTimestamps: canonical paths of real subdirectories strictly
+    ///   inside `root` whose own directory inode timestamps are excluded because an earlier
+    ///   batch deletion just removed a child inside them; their own flags, symlinks, and all
+    ///   descendants are still inspected normally.
+    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], maximumEntries: Int = 1_000_000,
+                     ignoringDirectoryTimestamps: Set<String> = []) throws -> Self {
         let root = CleanupPath.fileURL(root)
+        let rootPath = root.path.precomposedStringWithCanonicalMapping
+        let ignoredDirectories = Set(ignoringDirectoryTimestamps.map {
+            CleanupPath.fileURL(URL(fileURLWithPath: $0)).path.precomposedStringWithCanonicalMapping
+        })
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey]
-        var newest = try newestDate(of: root)
+        var newest = try inspectedDate(of: root) ?? Date(timeIntervalSince1970: 0)
         var failed = false
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [],
             errorHandler: { _, _ in failed = true; return false }) else {
@@ -32,7 +41,11 @@ struct FolderSurvey: Sendable {
             guard count <= maximumEntries else { throw FeatureFailure(message: "The folder is too large to check safely.") }
             // A dangling link has no values; its own times still come from lstat below.
             let values = (try? url.resourceValues(forKeys: Set(keys))) ?? URLResourceValues()
-            newest = max(newest, try newestDate(of: url))
+            let canonicalPath = CleanupPath.fileURL(url).path.precomposedStringWithCanonicalMapping
+            let ignoreDirTimestamp = canonicalPath != rootPath && ignoredDirectories.contains(canonicalPath)
+            if let changeDate = try inspectedDate(of: url, ignoreTimestampIfRealDirectory: ignoreDirTimestamp) {
+                newest = max(newest, changeDate)
+            }
             let parts = Array(url.pathComponents.dropFirst(root.pathComponents.count))
             if let allowed = gitAllowedUnder, isGitData(url, values: values), !(parts.first.map(allowed.contains) ?? false) {
                 throw FeatureFailure(message: "The folder contains Git data. Review it with Git Worktrees instead.")
@@ -58,13 +71,17 @@ struct FolderSurvey: Sendable {
             manager.fileExists(atPath: parent.appending(path: "gitdir").path)
     }
 
-    /// The latest of the content, status and birth times of the item itself (links are not followed).
-    private static func newestDate(of url: URL) throws -> Date {
+    /// The latest of the content, status and birth times of the item itself (links are not followed),
+    /// or `nil` when `ignoreTimestampIfRealDirectory` is true for a non-symlinked directory.
+    private static func inspectedDate(of url: URL, ignoreTimestampIfRealDirectory: Bool = false) throws -> Date? {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw FeatureFailure(message: "A change date could not be read.") }
         // A locked file cannot be deleted, and someone locked it on purpose.
         guard info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0 else {
             throw FeatureFailure(message: "The folder contains a locked file. DiskSage keeps it.")
+        }
+        if ignoreTimestampIfRealDirectory, (info.st_mode & S_IFMT) == S_IFDIR {
+            return nil
         }
         let seconds = [info.st_mtimespec, info.st_ctimespec, info.st_birthtimespec]
             .map { Double($0.tv_sec) + Double($0.tv_nsec) / 1e9 }.max() ?? 0
