@@ -284,4 +284,44 @@ struct GeneratedCleanupTests {
         #expect(lstat(debugDir.path, &finalInfo) == 0)
         #expect(finalInfo.st_mode & 0o777 == 0o555)
     }
+
+    @Test func offersChromeProfileCachesAndRespectsRunningChrome() throws {
+        let f = try GeneratedCleanupFixture(relative: "Library/Caches/Google/Chrome"); defer { f.remove() }
+        for profile in ["Default", "Profile 2", "Guest Profile", "System Profile"] {
+            try f.write("\(profile)/Cache/Cache_Data/f_000001")
+            try f.write("\(profile)/Code Cache/js/chunk")
+        }
+        try f.write("Profile invalid/Cache/Cache_Data/ignored")
+        try f.write("Default/Preferences.json", data: Data("{\"keep\":true}".utf8))
+
+        let outside = f.home.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside.appending(path: "Cache"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: f.root.appending(path: "Profile 9"), withDestinationURL: outside)
+
+        let fixed = Set(GeneratedCleanupScope.fixedLocations(home: f.home).map { $0.0 })
+        for profile in ["Default", "Profile 2", "Guest Profile", "System Profile"] {
+            for cacheName in ["Cache", "Code Cache"] {
+                let target = CleanupPath.fileURL(f.root.appending(path: "\(profile)/\(cacheName)"))
+                #expect(fixed.contains(target))
+                #expect(GeneratedCleanupScope.rule(for: target, home: f.home) == .browserCache)
+            }
+        }
+        #expect(GeneratedCleanupScope.rule(for: f.root.appending(path: "Profile invalid/Cache"), home: f.home) == nil)
+        #expect(GeneratedCleanupScope.rule(for: f.root.appending(path: "Profile 9/Cache"), home: f.home) == nil)
+
+        let defaultCache = CleanupPath.fileURL(f.root.appending(path: "Default/Cache"))
+        let runningDirect = CleanupActivity(paths: [], commands: ["Google Chrome"])
+        #expect(runningDirect.contains(defaultCache, rule: .browserCache))
+        let runningSandboxed = CleanupActivity.captureSandboxed(runningApps: ["com.google.chrome"])
+        #expect(runningSandboxed.contains(defaultCache, rule: .browserCache))
+
+        let candidate = try #require(try GeneratedFileDeleter.inspect(
+            defaultCache, name: "Chrome (Default) · Cache", category: .cache, rule: .browserCache,
+            activity: .idle, cutoff: f.cutoff, policy: f.policy
+        ))
+        try f.policy.validate(candidate)
+        try f.delete(candidate)
+        #expect(!f.exists("Default/Cache/Cache_Data/f_000001"))
+        #expect(f.exists("Default/Preferences.json"))
+    }
 }

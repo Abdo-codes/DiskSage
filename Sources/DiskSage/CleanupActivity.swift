@@ -85,6 +85,8 @@ struct CleanupActivity: Sendable {
             commands.insert("Discord")
         case "com.postmanlabs.mac", "postman":
             commands.insert("Postman")
+        case "com.google.chrome", "google chrome":
+            commands.insert("Google Chrome")
         default:
             if lowered.hasPrefix("com.apple.dt.xcode") || lowered.hasPrefix("xcode-") {
                 commands.formUnion(xcodeBuildCommands)
@@ -103,9 +105,16 @@ struct CleanupActivity: Sendable {
             return !commands.isDisjoint(with: ["go", "compile", "link", "gopls"])
         }
         if rule == .browserCache {
-            let appFolder = CleanupPath.fileURL(root).deletingLastPathComponent().lastPathComponent
+            let canonical = CleanupPath.fileURL(root)
+            let appFolder = canonical.deletingLastPathComponent().lastPathComponent
             if GeneratedCleanupScope.apps.contains(appFolder),
                commands.contains(where: { $0.caseInsensitiveCompare(appFolder) == .orderedSame }) {
+                return true
+            }
+            let chromeRoot = canonical.deletingLastPathComponent().deletingLastPathComponent()
+            if chromeRoot.lastPathComponent == "Chrome",
+               chromeRoot.deletingLastPathComponent().lastPathComponent == "Google",
+               commands.contains(where: { $0.caseInsensitiveCompare("Google Chrome") == .orderedSame }) {
                 return true
             }
         }

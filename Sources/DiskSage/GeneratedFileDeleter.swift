@@ -19,7 +19,8 @@ enum GeneratedFileDeleter {
         guard GeneratedCleanupScope.rule(for: root, home: policy.home, authorizedRoots: policy.authorizedRoots) == rule else { return nil }
         try activity.requireIdle(root, rule: rule)
         let handsOff: (URL) -> Bool = handsOffWholeFolders
-            ? wholeFolderRule(activity: activity, cutoff: cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
+            ? wholeFolderRule(activity: activity, cutoff: cutoff, home: policy.home,
+                              bazelRoot: policy.bazelRoot, authorizedRoots: policy.authorizedRoots)
             : { _ in false }
         let inventory = try GeneratedFileInventory.read(root, rule: rule, cutoff: cutoff,
             activity: GeneratedActivityScope.of(root, rule: rule, home: policy.home),
@@ -40,9 +41,11 @@ enum GeneratedFileDeleter {
 
     /// True when the whole-folder rule offers this folder as low risk. Only a scan that also offers whole folders uses it. The time comes from `cutoff`, so the scan and the deletion agree.
     static func wholeFolderRule(activity: CleanupActivity, cutoff: Date, home: URL,
+                                bazelRoot: URL = TemporaryBuildOutput.bazelRoot(),
                                 authorizedRoots: [URL]? = nil) -> (URL) -> Bool {
         let now = cutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge)
-        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home, authorizedRoots: authorizedRoots)?.risk == .low }
+        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home,
+                                               bazelRoot: bazelRoot, authorizedRoots: authorizedRoots)?.risk == .low }
     }
 
     static func hasDeletedDescendant(in deletedPaths: Set<String>, ancestor: URL) -> Bool {
@@ -65,7 +68,8 @@ enum GeneratedFileDeleter {
         let current = try activity()
         try current.requireIdle(candidate.url, rule: snapshot.rule)
         let handsOff: (URL) -> Bool = snapshot.handsOffWholeFolders == true
-            ? wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
+            ? wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home,
+                              bazelRoot: policy.bazelRoot, authorizedRoots: policy.authorizedRoots)
             : { _ in false }
         let inventory = try GeneratedFileInventory.read(candidate.url, rule: snapshot.rule, cutoff: snapshot.cutoff,
             activity: GeneratedActivityScope.of(candidate.url, rule: snapshot.rule, home: policy.home),

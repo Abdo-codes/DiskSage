@@ -17,7 +17,7 @@ enum ToolSettings {
         }
         return [
             "automatic_cleanup_enabled": bool("automaticCleanupEnabled", "Low-disk automatic cleanup", true),
-            "cleanup_threshold_gib": Entry(key: "cleanupThresholdGiB", label: "Low-disk threshold (GiB)", fallback: .integer(15), schema: MCPManagementSchema.integer(5, 100)),
+            "cleanup_threshold_gib": Entry(key: "cleanupThresholdGiB", label: "Low-disk threshold (GiB)", fallback: .integer(15), schema: MCPManagementSchema.integer(5, 250)),
             "launch_at_login": bool("launchAtLogin", "Launch at login"),
             "agent_cleanup_policy": Entry(key: "agentCleanupPolicy", label: "Agent cleanup access", fallback: .string("confirm"), schema: MCPManagementSchema.choice(["disabled", "confirm", "automaticLowRisk"])),
             "built_in_cleanup_enabled": bool("builtInAgentCleanupEnabled", "Built-in advisors may request cleanup"),

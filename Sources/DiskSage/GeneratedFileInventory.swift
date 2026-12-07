@@ -136,7 +136,9 @@ struct GeneratedFileInventory: Sendable {
         // In Xcode's shared DerivedData, a project folder that the whole-folder rule accepts goes to that rule.
         // Files of every other folder stay here, so one of the two rules always offers them.
         if scope == .perChild {
-            let projects = Set(entries.compactMap(\.parts.first).filter(TemporaryBuildOutput.isXcodeProjectFolderName))
+            let projects = Set(entries.compactMap(\.parts.first).filter {
+                TemporaryBuildOutput.isXcodeProjectFolderName($0) || TemporaryBuildOutput.isBazelOutputBaseFolderName($0)
+            })
             let handed = projects.filter { handsOff(CleanupPath.fileURL(root.appending(path: $0, directoryHint: .isDirectory))) }
             if !handed.isEmpty { entries.removeAll { $0.parts.first.map(handed.contains) ?? false } }
         }

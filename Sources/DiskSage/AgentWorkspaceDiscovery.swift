@@ -6,13 +6,16 @@ import Foundation
 /// It only lists folders. `TemporaryBuildOutput.kind` decides what each one is, and
 /// `TemporaryBuildInspector` checks age, activity and Git data.
 enum AgentWorkspaceDiscovery {
-    static func folders(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [URL] {
+    static func folders(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                        bazelRoot: URL = TemporaryBuildOutput.bazelRoot()) -> [URL] {
         let home = CleanupPath.fileURL(home)
+        let bazelRoot = CleanupPath.fileURL(bazelRoot)
         let found = codexDays(home: home) + topLevel() + taskBundles(home: home) +
             children(TemporaryBuildOutput.xcodeDerivedData(home: home)) +
             children(TemporaryBuildOutput.xcodeArchives(home: home)).flatMap(children) +
-            DeviceSupportVersion.roots(home: home).flatMap(children)
-        return found.filter { TemporaryBuildOutput.kind(of: $0, home: home) != nil }
+            DeviceSupportVersion.roots(home: home).flatMap(children) +
+            children(bazelRoot)
+        return found.filter { TemporaryBuildOutput.kind(of: $0, home: home, bazelRoot: bazelRoot) != nil }
     }
 
     /// `~/.codex/{visualizations,sessions}/<yyyy>/<mm>/<dd>`.
