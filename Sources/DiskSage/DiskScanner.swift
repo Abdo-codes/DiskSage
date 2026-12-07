@@ -24,7 +24,7 @@ struct DiskScanner: Sendable {
         let warning: String?
     }
 
-    static let defaultMaximumCandidates = 100
+    static let defaultMaximumCandidates = 250
 
     private let locations: [Location]?
     private let activity: @Sendable () throws -> CleanupActivity

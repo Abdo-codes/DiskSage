@@ -49,11 +49,15 @@ struct FolderSurvey: Sendable {
     ///   such as SwiftPM clones in a DerivedData `SourcePackages` folder.
     ///   Git data anywhere else fails the survey, because it can be someone's work.
     ///   Pass nil to read only size and dates.
+    /// - Parameter allowSymlinkedGitUnder: top-level child names where a symlinked `.git` entry
+    ///   (verified via `lstat`, never dereferenced) is expected, such as Bazel's `execroot/<repo>/.git`.
+    ///   Real `.git` directories/files and bare `HEAD` repositories are still refused.
     /// - Parameter ignoringDirectoryTimestamps: expected post-cleanup identity/timestamp snapshots
     ///   for real subdirectories strictly inside `root` whose own directory inode timestamps are
     ///   excluded only while their `(dev, ino, mtime, ctime, birthtime)` remain unchanged;
     ///   locked flags, symlinks, subsequent mutations, and all descendants are still inspected.
-    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], maximumEntries: Int = 1_000_000,
+    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], allowSymlinkedGitUnder: Set<String> = [],
+                     maximumEntries: Int = 1_000_000,
                      ignoringDirectoryTimestamps: [String: DirectoryTimestampSnapshot] = [:]) throws -> Self {
         let root = CleanupPath.fileURL(root)
         let rootPath = root.path.precomposedStringWithCanonicalMapping
@@ -61,7 +65,7 @@ struct FolderSurvey: Sendable {
             (CleanupPath.fileURL(URL(fileURLWithPath: key)).path.precomposedStringWithCanonicalMapping, value)
         }) { _, latest in latest }
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey]
-        var newest = try inspectedDate(of: root) ?? Date(timeIntervalSince1970: 0)
+        var newest = try inspectedEntry(of: root).date ?? Date(timeIntervalSince1970: 0)
         var failed = false
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [],
             errorHandler: { _, _ in failed = true; return false }) else {
@@ -76,11 +80,15 @@ struct FolderSurvey: Sendable {
             let values = (try? url.resourceValues(forKeys: Set(keys))) ?? URLResourceValues()
             let canonicalPath = CleanupPath.fileURL(url).path.precomposedStringWithCanonicalMapping
             let expectedSnapshot = canonicalPath != rootPath ? ignoredDirectories[canonicalPath] : nil
-            if let changeDate = try inspectedDate(of: url, ignoringExpectedSnapshot: expectedSnapshot) {
+            let entry = try inspectedEntry(of: url, ignoringExpectedSnapshot: expectedSnapshot)
+            if let changeDate = entry.date {
                 newest = max(newest, changeDate)
             }
             let parts = Array(url.pathComponents.dropFirst(root.pathComponents.count))
-            if let allowed = gitAllowedUnder, isGitData(url, values: values), !(parts.first.map(allowed.contains) ?? false) {
+            let symlinkedDotGitAllowed = entry.isSymlink && url.lastPathComponent.lowercased() == ".git" &&
+                (parts.first.map(allowSymlinkedGitUnder.contains) ?? false)
+            if let allowed = gitAllowedUnder, !symlinkedDotGitAllowed, isGitData(url, values: values),
+               !(parts.first.map(allowed.contains) ?? false) {
                 throw FeatureFailure(message: "The folder contains Git data. Review it with Git Worktrees instead.")
             }
             if values.isRegularFile == true {
@@ -104,20 +112,22 @@ struct FolderSurvey: Sendable {
             manager.fileExists(atPath: parent.appending(path: "gitdir").path)
     }
 
-    /// The latest of the content, status and birth times of the item itself (links are not followed),
-    /// or `nil` when `ignoringExpectedSnapshot` matches the non-symlinked directory's current `lstat`.
-    private static func inspectedDate(of url: URL, ignoringExpectedSnapshot expected: DirectoryTimestampSnapshot? = nil) throws -> Date? {
+    /// The latest of the content, status and birth times of the item itself (links are not followed)
+    /// plus whether `lstat` reported a symbolic link. Timestamp `nil` means `ignoringExpectedSnapshot`
+    /// matched the non-symlinked directory's current `lstat`.
+    private static func inspectedEntry(of url: URL, ignoringExpectedSnapshot expected: DirectoryTimestampSnapshot? = nil) throws -> (date: Date?, isSymlink: Bool) {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw FeatureFailure(message: "A change date could not be read.") }
         // A locked file cannot be deleted, and someone locked it on purpose.
         guard info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0 else {
             throw FeatureFailure(message: "The folder contains a locked file. DiskSage keeps it.")
         }
+        let isSymlink = (info.st_mode & S_IFMT) == S_IFLNK
         if let expected, expected.matches(info) {
-            return nil
+            return (nil, isSymlink)
         }
         let seconds = [info.st_mtimespec, info.st_ctimespec, info.st_birthtimespec]
             .map { Double($0.tv_sec) + Double($0.tv_nsec) / 1e9 }.max() ?? 0
-        return Date(timeIntervalSince1970: seconds)
+        return (Date(timeIntervalSince1970: seconds), isSymlink)
     }
 }

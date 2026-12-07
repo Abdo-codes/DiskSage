@@ -177,4 +177,11 @@ struct AgentManagementApprovalTests {
         let preserved = try ProjectCacheRulesLoader.loadConfig(from: rulesURL)
         #expect(preserved.quietHours == 96 && preserved.skip == ["archive"])
     }
+
+    @Test func cleanupThresholdAllowsUpTo250GiBIn5GiBSteps() throws {
+        try ToolSettings.validate(["cleanup_threshold_gib": .integer(60)])
+        try ToolSettings.validate(["cleanup_threshold_gib": .integer(250)])
+        #expect(throws: (any Error).self) { try ToolSettings.validate(["cleanup_threshold_gib": .integer(255)]) }
+        #expect(throws: (any Error).self) { try ToolSettings.validate(["cleanup_threshold_gib": .integer(62)]) }
+    }
 }

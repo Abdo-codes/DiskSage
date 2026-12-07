@@ -26,6 +26,17 @@ enum TemporaryBuildOutput {
         case xcodeArchive
         /// Device symbols for an older OS version, when a newer version for the same device is present.
         case olderDeviceSupport
+        /// One output base folder under `/private/var/tmp/_bazel_<user>/<32-hex>`.
+        case bazelOutputBase
+    }
+
+    static func bazelRoot() -> URL {
+        CleanupPath.fileURL(URL(fileURLWithPath: "/private/var/tmp/_bazel_\(NSUserName())", isDirectory: true))
+    }
+
+    /// Bazel names each workspace's output base with a 32-character lowercase hex digest.
+    static func isBazelOutputBaseFolderName(_ name: String) -> Bool {
+        name.count == 32 && name.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
     static func xcodeDerivedData(home: URL) -> URL {
@@ -58,10 +69,15 @@ enum TemporaryBuildOutput {
     }
 
     /// The kind of a folder from its path and layout. Age and activity are checked separately.
-    static func kind(of url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Kind? {
+    static func kind(of url: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                     bazelRoot: URL = TemporaryBuildOutput.bazelRoot()) -> Kind? {
         let url = CleanupPath.fileURL(url)
         guard isRealDirectory(url) else { return nil }
         if let day = codexDay(url, home: home) { return day }
+        if url.deletingLastPathComponent() == CleanupPath.fileURL(bazelRoot) {
+            return isBazelOutputBaseFolderName(url.lastPathComponent) &&
+                isRegularFile(url.appending(path: "DO_NOT_BUILD_HERE")) ? .bazelOutputBase : nil
+        }
         if url.deletingLastPathComponent() == xcodeDerivedData(home: home) {
             return isXcodeProjectFolderName(url.lastPathComponent) &&
                 isRegularFile(url.appending(path: "info.plist")) ? .xcodeProjectBuild : nil
@@ -137,6 +153,11 @@ enum TemporaryBuildOutput {
         }
     }
 
+    /// Top-level names where symlinked `.git` entries (verified via `lstat`) are expected for a kind.
+    static func allowSymlinkedGitUnder(_ kind: Kind) -> Set<String> {
+        kind == .bazelOutputBase ? ["execroot"] : []
+    }
+
     /// `xcodebuild -derivedDataPath` writes `info.plist` and `Build/`, plus caches and logs.
     static func hasDerivedDataLayout(_ url: URL) -> Bool {
         guard isRegularFile(url.appending(path: "info.plist")), isRealDirectory(url.appending(path: "Build")) else { return false }
@@ -158,6 +179,8 @@ enum TemporaryBuildOutput {
         case .codexSessionDay: idle >= 7 * day ? .medium : nil
         // The compiled-files rule hands a project over after one day. Xcode rebuilds it, but that takes time.
         case .xcodeProjectBuild: idle >= 3 * day ? .low : (idle >= day ? .medium : nil)
+        // Bazel output bases hold execution roots and external repos: review after a day, auto-clean after three.
+        case .bazelOutputBase: idle >= 3 * day ? .low : (idle >= day ? .medium : nil)
         // Archives hold app binaries and dSYMs for App Store symbolication: review only, never automatic.
         case .xcodeArchive: idle >= day ? .medium : nil
         // Xcode copies the symbols again when a device with that version connects.
@@ -193,6 +216,8 @@ enum TemporaryBuildOutput {
             return "Xcode archive with no changes for \(age). Contains the built app and dSYMs for crash symbolication. Keep archives for versions still live on the App Store."
         case .olderDeviceSupport:
             return "Device symbols for an older OS version. A newer version for this device stays. Xcode copies them again if a device with this version connects."
+        case .bazelOutputBase:
+            return "Bazel output base with no changes for \(age). The whole folder is deleted; Bazel rebuilds it from the workspace."
         }
     }
 

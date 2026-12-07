@@ -104,10 +104,10 @@ struct DiskScannerTests {
         #expect(report.warnings.isEmpty)
     }
 
-    @Test func configurableMaximumCandidatesAllowsOver100WhileDefaultCapsAt100() async throws {
+    @Test func configurableMaximumCandidatesAllowsOver250WhileDefaultCapsAt250() async throws {
         let f = try TemporaryBuildFixture(); defer { f.remove() }
         var locations: [DiskScanner.Location] = []
-        for index in 0..<105 {
+        for index in 0..<255 {
             let folder = f.base.appending(path: "Developer/p-\(index)/.build", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try Data(repeating: 1, count: 64).write(to: folder.appending(path: "artifact"))
@@ -115,11 +115,11 @@ struct DiskScannerTests {
                                    risk: .low, reason: "Fixture", deletionMode: .item))
         }
         let defaultCandidates = try await DiskScanner(locations: locations, activity: { .idle }, home: f.base).scan()
-        #expect(defaultCandidates.count == 100)
+        #expect(defaultCandidates.count == 250)
 
         let expanded = try await DiskScanner(locations: locations, activity: { .idle },
-                                             maximumCandidates: 120, home: f.base).scan()
-        #expect(expanded.count == 105)
+                                             maximumCandidates: 270, home: f.base).scan()
+        #expect(expanded.count == 255)
     }
 
     @Test func temporaryBuildScanHonorsCustomHomeAndCleanupServiceEndToEndDeletesRecentTargets() async throws {

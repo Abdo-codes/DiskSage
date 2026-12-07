@@ -257,4 +257,22 @@ struct ToolCacheTests {
         let fnmBinDir = URL(fileURLWithPath: fnmDefaultNode).deletingLastPathComponent().path
         #expect(env["PATH"] == "\(fnmBinDir):/usr/bin:/bin:/usr/sbin:/sbin")
     }
+
+    @Test func pipPackageCacheIncludesMiseShimBeforeSystemPip() throws {
+        let f = try TemporaryBuildFixture(); defer { f.remove() }
+        try f.write("Library/Caches/pip/wheels/a.whl")
+        let pipTool = try #require(ToolCache.all(home: f.base).first { $0.name == "pip package cache" })
+        let misePip = CleanupPath.fileURL(f.base.appending(path: ".local/share/mise/shims/pip3")).path
+        let miseIndex = try #require(pipTool.executables.firstIndex(of: misePip))
+        let systemIndex = try #require(pipTool.executables.firstIndex(of: "/usr/bin/pip3"))
+        #expect(miseIndex < systemIndex)
+
+        let trustedMise: ToolCacheInventory.Trusted = { $0 == misePip }
+        let tool = FakeTool()
+        let candidate = try #require(ToolCacheInventory.candidates(activity: .idle, home: f.base, trusted: trustedMise,
+                                                                   run: tool.run, size: big).first)
+        try ToolCacheInventory.clean(candidate, activity: .idle, home: f.base, trusted: trustedMise, run: tool.run)
+        #expect(tool.calls.first?.0 == misePip)
+        #expect(tool.calls.first?.1 == ["cache", "purge"])
+    }
 }

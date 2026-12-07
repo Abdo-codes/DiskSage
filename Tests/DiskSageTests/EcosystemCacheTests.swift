@@ -220,4 +220,34 @@ struct EcosystemCacheTests {
         let tamperedDiag = PathDiagnostics.explain(mirrorsURL.path, activity: .idle, now: f.later(hours: 100), home: f.base, git: git, minimumGlobalBytes: 1)
         #expect(tamperedDiag.verdict == .skipped)
     }
+
+    @Test func offersGradleWrapperDistributionsAfter24HoursAndBlocksWhenJavaOrGradleRuns() throws {
+        let f = try TemporaryBuildFixture(); defer { f.remove() }
+        try f.write(".gradle/wrapper/dists/gradle-8.10-bin/hash/gradle-8.10-bin.zip", bytes: 8_192)
+        try f.write(".gradle/gradle.properties", bytes: 256)
+        let dists = CleanupPath.fileURL(f.base.appending(path: ".gradle/wrapper/dists"))
+
+        #expect(EcosystemCacheInventory.candidates(activity: .idle, now: f.later(hours: 12), home: f.base, minimumBytes: 1).isEmpty)
+
+        let after25h = f.later(hours: 25)
+        let candidate = try #require(EcosystemCacheInventory.candidates(activity: .idle, now: after25h, home: f.base, minimumBytes: 1).first)
+        #expect(candidate.url == dists)
+        #expect(candidate.name == "Gradle wrapper distributions")
+        #expect(candidate.risk == .low && candidate.deletionMode == .contents && candidate.category == .cache)
+
+        for busyCmd in ["java", "gradle"] {
+            let busy = CleanupActivity(paths: [], commands: [busyCmd])
+            #expect(EcosystemCacheInventory.candidates(activity: busy, now: after25h, home: f.base, minimumBytes: 1).isEmpty)
+            #expect(throws: (any Error).self) {
+                try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: busy, now: after25h, home: f.base)
+            }
+        }
+
+        try SafetyPolicy(home: f.base, now: after25h).validate(candidate)
+        try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: .idle, now: after25h, home: f.base)
+        try SecureFileDeleter.delete(candidate, entryRemoved: {})
+        #expect(f.exists(dists))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dists.path).isEmpty)
+        #expect(f.exists(f.base.appending(path: ".gradle/gradle.properties")))
+    }
 }

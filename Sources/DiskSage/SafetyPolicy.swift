@@ -17,6 +17,7 @@ struct SafetyPolicy: Sendable {
     var keep = KeepRules.current()
     var authorizedRoots: [URL]? = nil
     var projectCacheRules: ProjectCacheRules? = nil
+    var bazelRoot = TemporaryBuildOutput.bazelRoot()
 
     func validate(_ candidate: CleanupCandidate) throws {
         let home = CleanupPath.fileURL(self.home)
@@ -142,7 +143,7 @@ struct SafetyPolicy: Sendable {
             }
             return
         }
-        if TemporaryBuildOutput.kind(of: url, home: home) != nil {
+        if TemporaryBuildOutput.kind(of: url, home: home, bazelRoot: bazelRoot) != nil {
             // Whole temporary build folders. Git data, age, sessions and activity are checked by
             // TemporaryBuildInspector when the candidate is made and again right before deletion.
             guard candidate.deletionMode == .item else {

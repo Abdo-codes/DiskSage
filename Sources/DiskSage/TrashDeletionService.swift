@@ -167,7 +167,7 @@ enum TrashDeletionService {
             cutoff: snapshot.cutoff,
             activity: GeneratedActivityScope.of(candidate.url, rule: snapshot.rule, home: policy.home),
             handsOff: snapshot.handsOffWholeFolders == true
-                ? GeneratedFileDeleter.wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home, authorizedRoots: policy.authorizedRoots)
+                ? GeneratedFileDeleter.wholeFolderRule(activity: current, cutoff: snapshot.cutoff, home: policy.home, bazelRoot: policy.bazelRoot, authorizedRoots: policy.authorizedRoots)
                 : { _ in false },
             anchorRoot: anchorRoot
         )

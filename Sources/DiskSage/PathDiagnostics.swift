@@ -48,7 +48,8 @@ enum PathDiagnostics {
         toolRun: ToolCacheInventory.Run = ToolCacheInventory.process,
         toolTrusted: ToolCacheInventory.Trusted = ToolCacheInventory.isTrusted,
         minimumProjectBytes: Int64 = ProjectCacheInventory.defaultMinimumBytes,
-        minimumGlobalBytes: Int64 = EcosystemCacheInventory.minimumBytes
+        minimumGlobalBytes: Int64 = EcosystemCacheInventory.minimumBytes,
+        bazelRoot: URL = TemporaryBuildOutput.bazelRoot()
     ) -> PathDiagnostic {
         let canonicalHome = CleanupPath.fileURL(home)
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -98,8 +99,8 @@ enum PathDiagnostics {
             return skipped(url, matcher: "Claude session guard",
                            reasons: ["A live Claude session still uses this folder."])
         }
-        if TemporaryBuildOutput.kind(of: url, home: canonicalHome) != nil {
-            let temp = explainTemporaryBuild(url, activity: activity, now: now, home: canonicalHome, keep: keep)
+        if TemporaryBuildOutput.kind(of: url, home: canonicalHome, bazelRoot: bazelRoot) != nil {
+            let temp = explainTemporaryBuild(url, activity: activity, now: now, home: canonicalHome, keep: keep, bazelRoot: bazelRoot)
             if temp.verdict == .eligible { return temp }
             if let genRule = GeneratedCleanupScope.rule(for: url, home: canonicalHome, miseEnv: miseEnv) {
                 let generated = explainGenerated(url, rule: genRule, activity: activity, now: now,
@@ -392,8 +393,8 @@ enum PathDiagnostics {
                               sizeBytes: reportedSize, summary: summary, reasons: [])
     }
 
-    private static func explainTemporaryBuild(_ url: URL, activity: CleanupActivity, now: Date, home: URL, keep: KeepRules) -> PathDiagnostic {
-        if let candidate = TemporaryBuildInspector.inspect(url, activity: activity, now: now, home: home) {
+    private static func explainTemporaryBuild(_ url: URL, activity: CleanupActivity, now: Date, home: URL, keep: KeepRules, bazelRoot: URL) -> PathDiagnostic {
+        if let candidate = TemporaryBuildInspector.inspect(url, activity: activity, now: now, home: home, bazelRoot: bazelRoot) {
             return PathDiagnostic(path: url.path, verdict: .eligible, matcher: "Temporary build output",
                                   risk: riskKey(candidate.risk), sizeBytes: candidate.size, summary: candidate.reason, reasons: [])
         }
@@ -404,15 +405,29 @@ enum PathDiagnostics {
             reasons.append("A Claude session still uses this folder.")
         }
         var bytes: Int64?
-        if let kind = TemporaryBuildOutput.kind(of: url, home: home) {
+        if let kind = TemporaryBuildOutput.kind(of: url, home: home, bazelRoot: bazelRoot) {
+            #if MAC_APP_STORE
+            let liveBazelServer = kind == .bazelOutputBase && BazelWorkspaceStatus.hasServerPIDFile(outputBase: url)
+            #else
+            let liveBazelServer = kind == .bazelOutputBase && BazelWorkspaceStatus.isServerRunning(outputBase: url)
+            #endif
+            if liveBazelServer {
+                reasons.append("A Bazel server is still running for this folder.")
+            }
             do {
-                let survey = try FolderSurvey.read(url, gitAllowedUnder: TemporaryBuildOutput.gitAllowedUnder(kind))
+                let survey = try FolderSurvey.read(url, gitAllowedUnder: TemporaryBuildOutput.gitAllowedUnder(kind),
+                                                   allowSymlinkedGitUnder: TemporaryBuildOutput.allowSymlinkedGitUnder(kind))
                 try SwiftPMCheckoutGuard.verify(url, kind: kind)
                 bytes = survey.bytes
                 if survey.bytes == 0 {
                     reasons.append("Folder has no reclaimable bytes.")
                 } else {
-                    let orphaned = kind == .xcodeProjectBuild && XcodeWorkspaceStatus.check(derivedDataFolder: url).isMissing
+                    #if MAC_APP_STORE
+                    let orphaned = false
+                    #else
+                    let orphaned = (kind == .xcodeProjectBuild && XcodeWorkspaceStatus.check(derivedDataFolder: url).isMissing) ||
+                        (kind == .bazelOutputBase && BazelWorkspaceStatus.check(outputBase: url).isMissing)
+                    #endif
                     if let risk = TemporaryBuildInspector.risk(kind, survey, now: now, orphanedWorkspace: orphaned) {
                         var info = stat()
                         if lstat(url.path, &info) == 0 {
@@ -422,7 +437,7 @@ enum PathDiagnostics {
                                 identity: FileIdentity(device: UInt64(info.st_dev), inode: UInt64(info.st_ino)),
                                 deletionMode: .item
                             )
-                            do { try SafetyPolicy(home: home, now: now, keep: keep).validate(candidate) }
+                            do { try SafetyPolicy(home: home, now: now, keep: keep, bazelRoot: bazelRoot).validate(candidate) }
                             catch { reasons.append(error.localizedDescription) }
                         }
                     } else {

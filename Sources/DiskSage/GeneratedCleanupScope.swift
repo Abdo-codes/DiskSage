@@ -24,7 +24,32 @@ enum GeneratedCleanupScope {
                 values.append((home.appending(path: "Library/Application Support/\(app)/\(name)"), "\(app) · \(name)", .browserCache))
             }
         }
+        values += chromeCacheLocations(home: home)
         return values.map { (CleanupPath.fileURL($0.0), $0.1, $0.2) }
+    }
+
+    private static func chromeCacheLocations(home: URL) -> [(URL, String, GeneratedCleanupRule)] {
+        let chromeRoot = CleanupPath.fileURL(home).appending(path: "Library/Caches/Google/Chrome", directoryHint: .isDirectory)
+        guard TemporaryBuildOutput.isRealDirectory(chromeRoot),
+              let children = try? FileManager.default.contentsOfDirectory(
+                  at: chromeRoot, includingPropertiesForKeys: nil, options: []
+              ) else { return [] }
+        let profiles = children.filter { url in
+            let name = url.lastPathComponent
+            let suffix = name.dropFirst("Profile ".count)
+            let isProfile = ["Default", "Guest Profile", "System Profile"].contains(name) ||
+                (name.hasPrefix("Profile ") && !suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber })
+            return isProfile && TemporaryBuildOutput.isRealDirectory(url)
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var values: [(URL, String, GeneratedCleanupRule)] = []
+        for profile in profiles {
+            let profileName = profile.lastPathComponent
+            for cacheName in ["Cache", "Code Cache"] {
+                values.append((profile.appending(path: cacheName, directoryHint: .isDirectory),
+                               "Chrome (\(profileName)) · \(cacheName)", .browserCache))
+            }
+        }
+        return values
     }
 
     static func discoveryRoots(home: URL, miseEnv: MiseProjectDiscovery.Environment? = nil) -> [URL] {
