@@ -33,6 +33,7 @@ typealias CleanupAction = @Sendable ([CleanupCandidate], CleanupTrigger,
 final class CleanupBatchContext: @unchecked Sendable {
     private let lock = NSLock()
     private var deletedItemPaths: Set<String> = []
+    private var cleanedSessionParents: [String: [String: FolderSurvey.DirectoryTimestampSnapshot]] = [:]
 
     func recordDeletedItem(_ url: URL) {
         let path = CleanupPath.fileURL(url).path
@@ -41,6 +42,22 @@ final class CleanupBatchContext: @unchecked Sendable {
 
     func deletedItemsSnapshot() -> Set<String> {
         lock.withLock { deletedItemPaths }
+    }
+
+    func recordCleanedSessionParent(_ parentPath: String,
+                                    snapshot: FolderSurvey.DirectoryTimestampSnapshot,
+                                    forSession sessionPath: String) {
+        let canonicalParent = CleanupPath.fileURL(URL(fileURLWithPath: parentPath)).path
+        let canonicalSession = CleanupPath.fileURL(URL(fileURLWithPath: sessionPath)).path
+        guard canonicalParent.hasPrefix(canonicalSession + "/") else { return }
+        lock.withLock {
+            cleanedSessionParents[canonicalSession, default: [:]][canonicalParent] = snapshot
+        }
+    }
+
+    func ignoredSessionParents(forSession sessionPath: String) -> [String: FolderSurvey.DirectoryTimestampSnapshot] {
+        let canonicalSession = CleanupPath.fileURL(URL(fileURLWithPath: sessionPath)).path
+        return lock.withLock { cleanedSessionParents[canonicalSession] ?? [:] }
     }
 }
 
@@ -107,7 +124,13 @@ struct CleanupService: Sendable {
                         if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
                             try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
                         } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
-                            try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                            let ignoredParents = ClaudeSessionActivity.session(containing: candidate.url).map {
+                                context.ignoredSessionParents(forSession: $0.path)
+                            } ?? [:]
+                            try TemporaryBuildInspector.verifyBeforeDeletion(
+                                candidate, activity: currentActivity, now: currentDate, home: home,
+                                ignoringSessionDirectoryTimestamps: ignoredParents
+                            )
                         }
                         if candidate.deletionMode == .contents {
                             try TrashDeletionService.trashContents(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
@@ -145,7 +168,13 @@ struct CleanupService: Sendable {
                     if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
                         try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
                     } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
-                        try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                        let ignoredParents = ClaudeSessionActivity.session(containing: candidate.url).map {
+                            context.ignoredSessionParents(forSession: $0.path)
+                        } ?? [:]
+                        try TemporaryBuildInspector.verifyBeforeDeletion(
+                            candidate, activity: currentActivity, now: currentDate, home: home,
+                            ignoringSessionDirectoryTimestamps: ignoredParents
+                        )
                     }
                     try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
                 }

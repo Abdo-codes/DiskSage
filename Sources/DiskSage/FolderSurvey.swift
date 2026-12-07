@@ -4,6 +4,39 @@ import Foundation
 /// One walk over a folder: its allocated size, its newest change, and a check
 /// for Git data. The walk never follows symbolic links.
 struct FolderSurvey: Sendable {
+    struct DirectoryTimestampSnapshot: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+        let modifiedSec: Int
+        let modifiedNSec: Int
+        let changedSec: Int
+        let changedNSec: Int
+        let bornSec: Int
+        let bornNSec: Int
+
+        init?(url: URL) {
+            var info = stat()
+            guard lstat(CleanupPath.fileURL(url).path, &info) == 0,
+                  (info.st_mode & S_IFMT) == S_IFDIR else { return nil }
+            self.init(info)
+        }
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+            modifiedSec = info.st_mtimespec.tv_sec
+            modifiedNSec = info.st_mtimespec.tv_nsec
+            changedSec = info.st_ctimespec.tv_sec
+            changedNSec = info.st_ctimespec.tv_nsec
+            bornSec = info.st_birthtimespec.tv_sec
+            bornNSec = info.st_birthtimespec.tv_nsec
+        }
+
+        func matches(_ info: stat) -> Bool {
+            (info.st_mode & S_IFMT) == S_IFDIR && Self(info) == self
+        }
+    }
+
     let bytes: Int64
     let newestChange: Date
     /// Allocated bytes of video files. Agent folders can hold the only copy of a recording.
@@ -16,10 +49,19 @@ struct FolderSurvey: Sendable {
     ///   such as SwiftPM clones in a DerivedData `SourcePackages` folder.
     ///   Git data anywhere else fails the survey, because it can be someone's work.
     ///   Pass nil to read only size and dates.
-    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], maximumEntries: Int = 1_000_000) throws -> Self {
+    /// - Parameter ignoringDirectoryTimestamps: expected post-cleanup identity/timestamp snapshots
+    ///   for real subdirectories strictly inside `root` whose own directory inode timestamps are
+    ///   excluded only while their `(dev, ino, mtime, ctime, birthtime)` remain unchanged;
+    ///   locked flags, symlinks, subsequent mutations, and all descendants are still inspected.
+    static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], maximumEntries: Int = 1_000_000,
+                     ignoringDirectoryTimestamps: [String: DirectoryTimestampSnapshot] = [:]) throws -> Self {
         let root = CleanupPath.fileURL(root)
+        let rootPath = root.path.precomposedStringWithCanonicalMapping
+        let ignoredDirectories = Dictionary(ignoringDirectoryTimestamps.map { key, value in
+            (CleanupPath.fileURL(URL(fileURLWithPath: key)).path.precomposedStringWithCanonicalMapping, value)
+        }) { _, latest in latest }
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey]
-        var newest = try newestDate(of: root)
+        var newest = try inspectedDate(of: root) ?? Date(timeIntervalSince1970: 0)
         var failed = false
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [],
             errorHandler: { _, _ in failed = true; return false }) else {
@@ -32,7 +74,11 @@ struct FolderSurvey: Sendable {
             guard count <= maximumEntries else { throw FeatureFailure(message: "The folder is too large to check safely.") }
             // A dangling link has no values; its own times still come from lstat below.
             let values = (try? url.resourceValues(forKeys: Set(keys))) ?? URLResourceValues()
-            newest = max(newest, try newestDate(of: url))
+            let canonicalPath = CleanupPath.fileURL(url).path.precomposedStringWithCanonicalMapping
+            let expectedSnapshot = canonicalPath != rootPath ? ignoredDirectories[canonicalPath] : nil
+            if let changeDate = try inspectedDate(of: url, ignoringExpectedSnapshot: expectedSnapshot) {
+                newest = max(newest, changeDate)
+            }
             let parts = Array(url.pathComponents.dropFirst(root.pathComponents.count))
             if let allowed = gitAllowedUnder, isGitData(url, values: values), !(parts.first.map(allowed.contains) ?? false) {
                 throw FeatureFailure(message: "The folder contains Git data. Review it with Git Worktrees instead.")
@@ -58,13 +104,17 @@ struct FolderSurvey: Sendable {
             manager.fileExists(atPath: parent.appending(path: "gitdir").path)
     }
 
-    /// The latest of the content, status and birth times of the item itself (links are not followed).
-    private static func newestDate(of url: URL) throws -> Date {
+    /// The latest of the content, status and birth times of the item itself (links are not followed),
+    /// or `nil` when `ignoringExpectedSnapshot` matches the non-symlinked directory's current `lstat`.
+    private static func inspectedDate(of url: URL, ignoringExpectedSnapshot expected: DirectoryTimestampSnapshot? = nil) throws -> Date? {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw FeatureFailure(message: "A change date could not be read.") }
         // A locked file cannot be deleted, and someone locked it on purpose.
         guard info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND) == 0 else {
             throw FeatureFailure(message: "The folder contains a locked file. DiskSage keeps it.")
+        }
+        if let expected, expected.matches(info) {
+            return nil
         }
         let seconds = [info.st_mtimespec, info.st_ctimespec, info.st_birthtimespec]
             .map { Double($0.tv_sec) + Double($0.tv_nsec) / 1e9 }.max() ?? 0

@@ -55,6 +55,13 @@ struct CleanupScheduler {
                                 } catch {
                                     result = CleanupItemResult(candidate: candidate, removedBytes: 0, errorDescription: error.localizedDescription)
                                 }
+                                if (result.succeeded || result.removedBytes > 0),
+                                   let session = ClaudeSessionActivity.session(containing: candidate.url) {
+                                    let parentURL = CleanupPath.fileURL(candidate.url).deletingLastPathComponent()
+                                    if let snapshot = FolderSurvey.DirectoryTimestampSnapshot(url: parentURL) {
+                                        batchContext.recordCleanedSessionParent(parentURL.path, snapshot: snapshot, forSession: session.path)
+                                    }
+                                }
                                 counter.flush()
                                 continuation.resume(returning: Completed(index: index, result: result))
                             }
@@ -130,6 +137,11 @@ struct CleanupScheduler {
         let simulatorModes: Set<DeletionMode> = [.simulatorDevice, .simulatorRuntime]
         if simulatorModes.contains(lhs.deletionMode) && simulatorModes.contains(rhs.deletionMode) { return true }
         if lhs.identity.device != 0, lhs.identity == rhs.identity { return true }
+        if let lhsSession = ClaudeSessionActivity.session(containing: lhs.url),
+           let rhsSession = ClaudeSessionActivity.session(containing: rhs.url),
+           CleanupPath.fileURL(lhsSession).path == CleanupPath.fileURL(rhsSession).path {
+            return true
+        }
         // Conservative on both case-sensitive and case-insensitive volumes; never resolve symlinks to schedule work.
         let a = lhs.url.standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()
         let b = rhs.url.standardizedFileURL.path.precomposedStringWithCanonicalMapping.lowercased()

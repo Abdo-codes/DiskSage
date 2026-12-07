@@ -64,14 +64,16 @@ enum TemporaryBuildInspector {
 
     /// Runs again right before deletion: the kind, the session, the age and the Git check must all still hold.
     static func verifyBeforeDeletion(_ candidate: CleanupCandidate, activity: CleanupActivity, now: Date = Date(),
-                                     home: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
+                                     home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                                     ignoringSessionDirectoryTimestamps: [String: FolderSurvey.DirectoryTimestampSnapshot] = [:]) throws {
         let url = CleanupPath.fileURL(candidate.url)
         guard let kind = TemporaryBuildOutput.kind(of: url, home: home) else {
             throw FeatureFailure(message: "The folder no longer looks like build output. Scan again.")
         }
         try activity.requireIdle(url)
         if let session = ClaudeSessionActivity.session(containing: url),
-           ClaudeSessionActivity.isLive(session, activity: activity, now: now) {
+           ClaudeSessionActivity.isLive(session, activity: activity, now: now,
+                                        ignoringDirectoryTimestamps: ignoringSessionDirectoryTimestamps) {
             throw FeatureFailure(message: "A Claude session still uses this folder. Nothing was deleted.")
         }
         let current = try survey(url, kind: kind)
