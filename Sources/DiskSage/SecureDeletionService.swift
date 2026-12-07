@@ -30,14 +30,30 @@ enum CleanupProgress: Equatable, Sendable {
 typealias CleanupAction = @Sendable ([CleanupCandidate], CleanupTrigger,
     @escaping @Sendable (CleanupProgress) async -> Void) async -> CleanupReport
 
+final class CleanupBatchContext: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deletedItemPaths: Set<String> = []
+
+    func recordDeletedItem(_ url: URL) {
+        let path = CleanupPath.fileURL(url).path
+        lock.withLock { _ = deletedItemPaths.insert(path) }
+    }
+
+    func deletedItemsSnapshot() -> Set<String> {
+        lock.withLock { deletedItemPaths }
+    }
+}
+
 struct CleanupService: Sendable {
     // A remover calls entryRemoved synchronously on its own worker. It must not retain the callback.
     // A remover returns nil when it removed the candidate as scanned, or what it really removed.
     typealias Remove = @Sendable (CleanupCandidate, @escaping @Sendable () -> Void) throws -> CleanupRemoval?
+    typealias ContextualRemove = @Sendable (CleanupCandidate, CleanupBatchContext, @escaping @Sendable () -> Void) throws -> CleanupRemoval?
     typealias WriteEvent = @Sendable (CleanupLogEvent) throws -> Void
     let logger: CleanupLogger
     let maximumWorkers: Int
     let remove: Remove
+    let removeWithContext: ContextualRemove?
     let writeEvent: WriteEvent
 
     init(logger: CleanupLogger = .shared, maximumWorkers: Int = 4,
@@ -50,36 +66,79 @@ struct CleanupService: Sendable {
         let home = CleanupPath.fileURL(home)
         self.logger = logger
         self.maximumWorkers = min(4, max(1, maximumWorkers))
-        self.remove = remove ?? { candidate, entryRemoved in
-            #if MAC_APP_STORE
-            return try bookmarkStore.withAccess(to: candidate.url) { grantedRoot in
+        if let customRemove = remove {
+            self.remove = customRemove
+            self.removeWithContext = nil
+        } else {
+            let performRemoval: ContextualRemove = { candidate, context, entryRemoved in
+                #if MAC_APP_STORE
+                return try bookmarkStore.withAccess(to: candidate.url) { grantedRoot in
+                    let wholeFolder = candidate.deletionMode == .item && TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil
+                    let ecosystemCache = candidate.deletionMode == .contents && EcosystemCacheInventory.matching(candidate.url, home: home) != nil
+                    let currentDate = now()
+                    let policy = SafetyPolicy(home: home, now: currentDate, authorizedRoots: [grantedRoot])
+                    try policy.validate(candidate)
+                    if candidate.deletionMode == .generatedFiles {
+                        return try TrashDeletionService.trashGeneratedFiles(
+                            candidate, policy: policy, activity: activity, anchorRoot: grantedRoot,
+                            now: now, alreadyDeletedChildren: context.deletedItemsSnapshot(),
+                            entryRemoved: entryRemoved, trash: trash
+                        )
+                    } else if candidate.deletionMode == .simulatorDevice || candidate.deletionMode == .simulatorRuntime || candidate.deletionMode == .toolCommand || candidate.deletionMode == .simulatorDevices {
+                        throw SafetyPolicyError.refused("This cleanup mode is not available in the Mac App Store version.")
+                    } else if candidate.deletionMode == .projectCache {
+                        let currentActivity = try activity()
+                        try currentActivity.requireIdle(candidate.url)
+                        let activeRules = ProjectCacheRulesLoader.current()
+                        guard let match = activeRules.matchDirectory(candidate.url, under: grantedRoot) else {
+                            throw SafetyPolicyError.refused("The folder no longer matches a project cache rule. Scan again.")
+                        }
+                        if let violation = try ProjectCacheRules.refuseInsideViolation(in: candidate.url, patterns: match.refuseInside) {
+                            throw SafetyPolicyError.refused("Refused project cache containing \(violation).")
+                        }
+                        let survey = try FolderSurvey.read(candidate.url, gitAllowedUnder: [])
+                        guard survey.idle(at: currentDate) >= activeRules.quietHours * 3_600 else {
+                            throw FeatureFailure(message: "The project cache changed recently. Scan again after it is quiet.")
+                        }
+                        try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                    } else {
+                        let currentActivity = try activity()
+                        try currentActivity.requireIdle(candidate.url)
+                        if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
+                            try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                        } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
+                            try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                        }
+                        if candidate.deletionMode == .contents {
+                            try TrashDeletionService.trashContents(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                        } else {
+                            try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                        }
+                    }
+                    return nil
+                }
+                #else
+                // Read the kind before the policy check. A folder that stops matching after the check,
+                // such as older device symbols whose newer version was deleted, still gets the full check and fails it.
                 let wholeFolder = candidate.deletionMode == .item && TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil
                 let ecosystemCache = candidate.deletionMode == .contents && EcosystemCacheInventory.matching(candidate.url, home: home) != nil
                 let currentDate = now()
-                let policy = SafetyPolicy(home: home, now: currentDate, authorizedRoots: [grantedRoot])
-                try policy.validate(candidate)
+                try SafetyPolicy(home: home, now: currentDate).validate(candidate)
                 if candidate.deletionMode == .generatedFiles {
-                    return try TrashDeletionService.trashGeneratedFiles(
-                        candidate, policy: policy, activity: activity, anchorRoot: grantedRoot,
-                        now: now, entryRemoved: entryRemoved, trash: trash
+                    return try GeneratedFileDeleter.delete(
+                        candidate, policy: SafetyPolicy(home: home, now: currentDate), activity: activity,
+                        now: now, alreadyDeletedChildren: context.deletedItemsSnapshot(), entryRemoved: entryRemoved
                     )
-                } else if candidate.deletionMode == .simulatorDevice || candidate.deletionMode == .simulatorRuntime || candidate.deletionMode == .toolCommand || candidate.deletionMode == .simulatorDevices {
-                    throw SafetyPolicyError.refused("This cleanup mode is not available in the Mac App Store version.")
+                } else if candidate.deletionMode == .simulatorDevice {
+                    try SimulatorInventory.delete(candidate, activity: try activity(), home: home)
+                } else if candidate.deletionMode == .simulatorRuntime {
+                    try SimulatorRuntimeInventory.delete(candidate, activity: try activity(), home: home)
+                } else if candidate.deletionMode == .toolCommand {
+                    return try ToolCacheInventory.clean(candidate, activity: try activity(), home: home)
                 } else if candidate.deletionMode == .projectCache {
                     let currentActivity = try activity()
-                    try currentActivity.requireIdle(candidate.url)
-                    let activeRules = ProjectCacheRulesLoader.current()
-                    guard let match = activeRules.matchDirectory(candidate.url, under: grantedRoot) else {
-                        throw SafetyPolicyError.refused("The folder no longer matches a project cache rule. Scan again.")
-                    }
-                    if let violation = try ProjectCacheRules.refuseInsideViolation(in: candidate.url, patterns: match.refuseInside) {
-                        throw SafetyPolicyError.refused("Refused project cache containing \(violation).")
-                    }
-                    let survey = try FolderSurvey.read(candidate.url, gitAllowedUnder: [])
-                    guard survey.idle(at: currentDate) >= activeRules.quietHours * 3_600 else {
-                        throw FeatureFailure(message: "The project cache changed recently. Scan again after it is quiet.")
-                    }
-                    try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
+                    try ProjectCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
+                    try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
                 } else {
                     let currentActivity = try activity()
                     try currentActivity.requireIdle(candidate.url)
@@ -88,47 +147,25 @@ struct CleanupService: Sendable {
                     } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
                         try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
                     }
-                    if candidate.deletionMode == .contents {
-                        try TrashDeletionService.trashContents(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
-                    } else {
-                        try TrashDeletionService.trashItem(candidate, anchorRoot: grantedRoot, entryRemoved: entryRemoved, trash: trash)
-                    }
+                    try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
                 }
                 return nil
+                #endif
             }
-            #else
-            // Read the kind before the policy check. A folder that stops matching after the check,
-            // such as older device symbols whose newer version was deleted, still gets the full check and fails it.
-            let wholeFolder = candidate.deletionMode == .item && TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil
-            let ecosystemCache = candidate.deletionMode == .contents && EcosystemCacheInventory.matching(candidate.url, home: home) != nil
-            let currentDate = now()
-            try SafetyPolicy(home: home, now: currentDate).validate(candidate)
-            if candidate.deletionMode == .generatedFiles {
-                return try GeneratedFileDeleter.delete(candidate, policy: SafetyPolicy(home: home, now: currentDate), activity: activity, now: now, entryRemoved: entryRemoved)
-            } else if candidate.deletionMode == .simulatorDevice {
-                try SimulatorInventory.delete(candidate, activity: try activity(), home: home)
-            } else if candidate.deletionMode == .simulatorRuntime {
-                try SimulatorRuntimeInventory.delete(candidate, activity: try activity(), home: home)
-            } else if candidate.deletionMode == .toolCommand {
-                return try ToolCacheInventory.clean(candidate, activity: try activity(), home: home)
-            } else if candidate.deletionMode == .projectCache {
-                let currentActivity = try activity()
-                try ProjectCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
-                try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
-            } else {
-                let currentActivity = try activity()
-                try currentActivity.requireIdle(candidate.url)
-                if ecosystemCache || EcosystemCacheInventory.matching(candidate.url, home: home) != nil {
-                    try EcosystemCacheInventory.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
-                } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
-                    try TemporaryBuildInspector.verifyBeforeDeletion(candidate, activity: currentActivity, now: currentDate, home: home)
-                }
-                try SecureFileDeleter.delete(candidate, entryRemoved: entryRemoved)
+            self.remove = { candidate, entryRemoved in
+                try performRemoval(candidate, CleanupBatchContext(), entryRemoved)
             }
-            return nil
-            #endif
+            self.removeWithContext = performRemoval
         }
         self.writeEvent = writeEvent ?? { try logger.append($0) }
+    }
+
+    func remove(_ candidate: CleanupCandidate, context: CleanupBatchContext,
+                entryRemoved: @escaping @Sendable () -> Void) throws -> CleanupRemoval? {
+        if let removeWithContext {
+            return try removeWithContext(candidate, context, entryRemoved)
+        }
+        return try remove(candidate, entryRemoved)
     }
 
     func delete(_ candidates: [CleanupCandidate], trigger: CleanupTrigger = .manual,

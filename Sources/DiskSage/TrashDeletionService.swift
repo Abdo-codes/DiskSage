@@ -152,6 +152,7 @@ enum TrashDeletionService {
         activity: GeneratedFileDeleter.Activity = { try CleanupActivity.capture() },
         anchorRoot: URL,
         now: () -> Date = Date.init,
+        alreadyDeletedChildren: Set<String> = [],
         beforeEntry: (Int) throws -> Void = { _ in },
         entryRemoved: () -> Void,
         trash: TrashHandler = defaultTrash
@@ -171,13 +172,23 @@ enum TrashDeletionService {
             anchorRoot: anchorRoot
         )
         guard inventory.rootIdentity == candidate.identity else { throw SecureDeletionError.identityChanged }
-        let entries = try GeneratedFileDeleter.unchangedEntries(inventory, snapshot: snapshot, size: candidate.size).sorted { lhs, rhs in
+        let hasDeletedChild = GeneratedFileDeleter.hasDeletedDescendant(in: alreadyDeletedChildren, ancestor: candidate.url)
+        let entries = try GeneratedFileDeleter.unchangedEntries(
+            inventory,
+            snapshot: snapshot,
+            size: candidate.size,
+            hasDeletedDescendant: hasDeletedChild
+        ).sorted { lhs, rhs in
             let lhsParent = lhs.parts.dropLast()
             let rhsParent = rhs.parts.dropLast()
             if !lhsParent.elementsEqual(rhsParent) {
                 return lhsParent.lexicographicallyPrecedes(rhsParent)
             }
             return (lhs.parts.last ?? "") < (rhs.parts.last ?? "")
+        }
+        if entries.isEmpty {
+            return CleanupRemoval(removedBytes: 0, skippedFiles: snapshot.fileCount,
+                                  overrideNote: "Already removed with a selected project folder.")
         }
         try activity().requireIdle(candidate.url, rule: snapshot.rule)
 

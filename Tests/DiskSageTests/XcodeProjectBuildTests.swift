@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import Testing
 @testable import DiskSage
@@ -38,7 +39,10 @@ struct XcodeProjectBuildTests {
 
     @Test func compiledFilesRuleHandsOnlyAcceptedProjectsToTheWholeFolderRule() throws {
         let f = try GeneratedCleanupFixture(relative: "Library/Developer/Xcode/DerivedData"); defer { f.remove() }
-        try f.write("App-\(hash)/info.plist")
+        let workspace = f.home.appending(path: "Developer/LiveApp/App.xcodeproj")
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let plist = try PropertyListSerialization.data(fromPropertyList: ["WorkspacePath": workspace.path], format: .xml, options: 0)
+        try f.write("App-\(hash)/info.plist", data: plist)
         try f.write("App-\(hash)/Build/Intermediates.noindex/a.o")
         try f.write("NoPlist-\(hash)/Build/Intermediates.noindex/c.o")
         try f.write("wt-reflex/Build/Intermediates.noindex/b.o")
@@ -51,26 +55,139 @@ struct XcodeProjectBuildTests {
                    "wt-reflex/Build/Intermediates.noindex/b.o"]
         // Two hours later: the project changed within a day, so its compiled files stay with this rule.
         #expect(try read(hoursLater: 2) == all)
-        // Two days later: only the project that the whole-folder rule accepts leaves this rule.
-        #expect(try read(hoursLater: 48) == Array(all.dropFirst()))
+        // Two days later: the whole folder is still medium risk, so its low-risk compiled files stay eligible for auto-cleanup.
+        #expect(try read(hoursLater: 48) == all)
+        // Four days later: only the low-risk whole-folder project leaves this rule.
+        #expect(try read(hoursLater: 80) == Array(all.dropFirst()))
         // A build that uses the project keeps it out of the whole-folder rule, so its files stay here.
         let project = f.root.appending(path: "App-\(hash)").path
-        #expect(try read(hoursLater: 48, activity: CleanupActivity(paths: [project])) == all)
+        #expect(try read(hoursLater: 80, activity: CleanupActivity(paths: [project])) == all)
+
+        // An orphaned DerivedData project is already low risk after 2 hours, so it is handed off immediately.
+        let orphaned = "Deleted-\(hash)"
+        let missingPlist = try PropertyListSerialization.data(
+            fromPropertyList: ["WorkspacePath": f.home.appending(path: "Developer/Missing/App.xcodeproj").path],
+            format: .xml, options: 0
+        )
+        try f.write("\(orphaned)/info.plist", data: missingPlist)
+        try f.write("\(orphaned)/Build/Intermediates.noindex/d.o")
+        #expect(try read(hoursLater: 2) == all)
     }
 
     @Test func onlyAScanThatOffersWholeFoldersHandsProjectsOff() throws {
         let f = try GeneratedCleanupFixture(relative: "Library/Developer/Xcode/DerivedData"); defer { f.remove() }
         try f.write("App-\(hash)/info.plist")
         try f.write("App-\(hash)/Build/Intermediates.noindex/a.o")
-        let cutoff = Date().addingTimeInterval(172_800)
-        let policy = SafetyPolicy(home: f.home, now: cutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge))
-        // A schedule offers no whole folders, so the compiled files stay with this rule.
+
+        // At 48h (medium whole-folder), even a scan that hands off low-risk whole folders keeps compiled files in low-risk cleanup.
+        let twoDaysCutoff = Date().addingTimeInterval(47 * 3_600)
+        let twoDaysPolicy = SafetyPolicy(home: f.home, now: twoDaysCutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge))
+        let scanAtTwoDays = try #require(try GeneratedFileDeleter.inspect(f.root, name: "DerivedData", category: .build,
+            rule: .buildArtifacts, activity: .idle, cutoff: twoDaysCutoff, policy: twoDaysPolicy, handsOffWholeFolders: true))
+        #expect(scanAtTwoDays.generatedSnapshot?.fileCount == 1)
+
+        // At 80h (low whole-folder), a schedule keeps compiled files while a scan hands off to the whole-folder rule.
+        let fourDaysCutoff = Date().addingTimeInterval(79 * 3_600)
+        let fourDaysPolicy = SafetyPolicy(home: f.home, now: fourDaysCutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge))
         let schedule = try #require(try GeneratedFileDeleter.inspect(f.root, name: "DerivedData", category: .build,
-            rule: .buildArtifacts, activity: .idle, cutoff: cutoff, policy: policy))
+            rule: .buildArtifacts, activity: .idle, cutoff: fourDaysCutoff, policy: fourDaysPolicy))
         #expect(schedule.generatedSnapshot?.fileCount == 1 && schedule.generatedSnapshot?.handsOffWholeFolders == nil)
         let scan = try GeneratedFileDeleter.inspect(f.root, name: "DerivedData", category: .build,
-            rule: .buildArtifacts, activity: .idle, cutoff: cutoff, policy: policy, handsOffWholeFolders: true)
+            rule: .buildArtifacts, activity: .idle, cutoff: fourDaysCutoff, policy: fourDaysPolicy, handsOffWholeFolders: true)
         #expect(scan == nil)
+    }
+
+    @Test func manualReviewBatchDeletesDerivedDataAnd48hProjectFolderWithoutConflict() async throws {
+        // Case 1: DerivedData's generated files live entirely inside the selected 48h project folder.
+        do {
+            let f = try TemporaryBuildFixture(); defer { f.remove() }
+            let derivedRel = "Library/Developer/Xcode/DerivedData"
+            let projectRel = "\(derivedRel)/App-\(hash)"
+            try f.write("\(projectRel)/info.plist")
+            try f.write("\(projectRel)/Build/Intermediates.noindex/a.o", bytes: 8_192)
+            let derivedRoot = CleanupPath.fileURL(f.base.appending(path: derivedRel))
+            let projectURL = CleanupPath.fileURL(f.base.appending(path: projectRel))
+
+            let scanTime = f.later(hours: 48)
+            let policy = SafetyPolicy(home: f.base, now: scanTime)
+            let projectCandidate = try #require(TemporaryBuildInspector.inspect(projectURL, activity: .idle, now: scanTime, home: f.base))
+            #expect(projectCandidate.risk == .medium)
+            let generatedCandidate = try #require(try GeneratedFileDeleter.inspect(
+                derivedRoot, name: "Xcode generated files", category: .build, rule: .buildArtifacts,
+                activity: .idle, cutoff: scanTime.addingTimeInterval(-GeneratedCleanupPolicy.minimumAge),
+                policy: policy, handsOffWholeFolders: true
+            ))
+
+            let service = CleanupService(logger: CleanupLogger(directory: try f.folder("logs")),
+                                         home: f.base, now: { scanTime }, activity: { .idle })
+            // Put generated ancestor before child item to mirror size-sorted manual selection order.
+            let report = await service.delete([generatedCandidate, projectCandidate], trigger: .manual)
+            #expect(report.failures.isEmpty)
+            #expect(!f.exists(projectURL))
+            #expect(report.items[0].note == "Already removed with a selected project folder.")
+        }
+
+        // Case 2: Sibling generated files outside the deleted project are still cleaned.
+        do {
+            let f = try TemporaryBuildFixture(); defer { f.remove() }
+            let derivedRel = "Library/Developer/Xcode/DerivedData"
+            let projectRel = "\(derivedRel)/App-\(hash)"
+            try f.write("\(projectRel)/info.plist")
+            try f.write("\(projectRel)/Build/Intermediates.noindex/a.o", bytes: 8_192)
+            let sharedPCM = try f.write("\(derivedRel)/ModuleCache.noindex/a.pcm", bytes: 8_192)
+            let derivedRoot = CleanupPath.fileURL(f.base.appending(path: derivedRel))
+            let projectURL = CleanupPath.fileURL(f.base.appending(path: projectRel))
+
+            let scanTime = f.later(hours: 48)
+            let policy = SafetyPolicy(home: f.base, now: scanTime)
+            let projectCandidate = try #require(TemporaryBuildInspector.inspect(projectURL, activity: .idle, now: scanTime, home: f.base))
+            let generatedCandidate = try #require(try GeneratedFileDeleter.inspect(
+                derivedRoot, name: "Xcode generated files", category: .build, rule: .buildArtifacts,
+                activity: .idle, cutoff: scanTime.addingTimeInterval(-GeneratedCleanupPolicy.minimumAge),
+                policy: policy, handsOffWholeFolders: true
+            ))
+
+            let service = CleanupService(logger: CleanupLogger(directory: try f.folder("logs2")),
+                                         home: f.base, now: { scanTime }, activity: { .idle })
+            let report = await service.delete([generatedCandidate, projectCandidate], trigger: .manual)
+            #expect(report.failures.isEmpty)
+            #expect(!f.exists(projectURL))
+            #expect(!f.exists(sharedPCM))
+        }
+
+        // Case 3: Interleaved global barrier (simulatorDevices) between generated ancestor and child project must not deadlock.
+        do {
+            let f = try TemporaryBuildFixture(); defer { f.remove() }
+            let derivedRel = "Library/Developer/Xcode/DerivedData"
+            let projectRel = "\(derivedRel)/App-\(hash)"
+            try f.write("\(projectRel)/info.plist")
+            try f.write("\(projectRel)/Build/Intermediates.noindex/a.o", bytes: 8_192)
+            let derivedRoot = CleanupPath.fileURL(f.base.appending(path: derivedRel))
+            let projectURL = CleanupPath.fileURL(f.base.appending(path: projectRel))
+            let scanTime = f.later(hours: 48)
+            let policy = SafetyPolicy(home: f.base, now: scanTime)
+            let projectCandidate = try #require(TemporaryBuildInspector.inspect(projectURL, activity: .idle, now: scanTime, home: f.base))
+            let generatedCandidate = try #require(try GeneratedFileDeleter.inspect(
+                derivedRoot, name: "Xcode generated files", category: .build, rule: .buildArtifacts,
+                activity: .idle, cutoff: scanTime.addingTimeInterval(-GeneratedCleanupPolicy.minimumAge),
+                policy: policy, handsOffWholeFolders: true
+            ))
+            let barrier = CleanupCandidate(
+                url: f.base.appending(path: "Library/Developer/CoreSimulator/Devices"),
+                name: "Simulators", category: .simulator, size: 0, risk: .low,
+                reason: "Barrier fixture", deletionMode: .simulatorDevices
+            )
+            let executed = LockIsolated<[UUID]>([])
+            let service = CleanupService(logger: CleanupLogger(directory: try f.folder("logs3")),
+                                         remove: { candidate, _ in
+                                             executed.withValue { $0.append(candidate.id) }
+                                             return CleanupRemoval(removedBytes: 0, skippedFiles: 0)
+                                         })
+            let report = await service.delete([generatedCandidate, barrier, projectCandidate], trigger: .manual)
+            #expect(report.items.count == 3)
+            #expect(report.failures.isEmpty)
+            #expect(executed.value == [barrier.id, projectCandidate.id, generatedCandidate.id])
+        }
     }
 
     @Test func discoversIndividualXcodeArchivesAsReviewOnlyArchives() throws {

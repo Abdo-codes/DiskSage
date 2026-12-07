@@ -16,6 +16,7 @@ struct CleanupScheduler {
         let runID = UUID()
         let before = CleanupDiskSpace.read()
         let entries = ParallelCleanupEntries(updates: updates)
+        let batchContext = CleanupBatchContext()
         var results: [Int: CleanupItemResult] = [:]
         var loggingError: String?
         do {
@@ -24,7 +25,7 @@ struct CleanupScheduler {
         } catch { loggingError = logFailure(error) }
 
         await withTaskGroup(of: Completed.self) { group in
-            var pending = Array(candidates.indices)
+            var pending = Self.executionOrder(for: candidates)
             var active = Set<Int>()
             while !pending.isEmpty || !active.isEmpty {
                 while loggingError == nil, active.count < service.maximumWorkers,
@@ -46,7 +47,7 @@ struct CleanupScheduler {
                                 let counter = CleanupEntryCounter { entries.record(index: index, count: $0) }
                                 let result: CleanupItemResult
                                 do {
-                                    let removal = try service.remove(candidate) { counter.recordRemoved() }
+                                    let removal = try service.remove(candidate, context: batchContext) { counter.recordRemoved() }
                                     result = CleanupItemResult(candidate: candidate, removedBytes: removal?.removedBytes ?? candidate.size,
                                                                errorDescription: nil, note: removal?.note)
                                 } catch let error as PartialCleanupFailure {
@@ -61,6 +62,10 @@ struct CleanupScheduler {
                     }
                 }
                 guard !active.isEmpty, let completed = await group.next() else { break }
+                if completed.result.succeeded,
+                   completed.result.candidate.deletionMode == .item || completed.result.candidate.deletionMode == .projectCache {
+                    batchContext.recordDeletedItem(completed.result.candidate.url)
+                }
                 active.remove(completed.index)
                 results[completed.index] = completed.result
                 entries.publish()
@@ -87,11 +92,36 @@ struct CleanupScheduler {
 
     private func readyOffset(pending: [Int], active: Set<Int>) -> Int? {
         for (offset, index) in pending.enumerated() {
-            // Preserve input order for overlapping paths and global simulator operations.
+            // Preserve executionOrder for overlapping paths and global simulator operations.
             let predecessors = Array(active) + Array(pending.prefix(offset))
             if !predecessors.contains(where: { Self.conflicts(candidates[index], candidates[$0]) }) { return offset }
         }
         return nil
+    }
+
+    static func executionOrder(for candidates: [CleanupCandidate]) -> [Int] {
+        var order = Array(candidates.indices)
+        let deferred = order.filter { second in
+            order.contains { first in mustRunBefore(candidates[first], candidates[second]) }
+        }
+        for target in deferred {
+            guard let currentOffset = order.firstIndex(of: target),
+                  let lastDependencyOffset = order.lastIndex(where: { mustRunBefore(candidates[$0], candidates[target]) }),
+                  lastDependencyOffset > currentOffset else { continue }
+            order.remove(at: currentOffset)
+            order.insert(target, at: lastDependencyOffset)
+        }
+        return order
+    }
+
+    static func mustRunBefore(_ first: CleanupCandidate, _ second: CleanupCandidate) -> Bool {
+        guard second.deletionMode == .generatedFiles,
+              first.deletionMode == .item || first.deletionMode == .projectCache else {
+            return false
+        }
+        let child = CleanupPath.fileURL(first.url).path.precomposedStringWithCanonicalMapping.lowercased()
+        let parent = CleanupPath.fileURL(second.url).path.precomposedStringWithCanonicalMapping.lowercased()
+        return child.hasPrefix(parent + "/")
     }
 
     static func conflicts(_ lhs: CleanupCandidate, _ rhs: CleanupCandidate) -> Bool {
