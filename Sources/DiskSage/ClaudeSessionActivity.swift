@@ -18,7 +18,7 @@ enum ClaudeSessionActivity {
 
     /// Live sessions keep every file, also compiled files. When the check cannot finish, the session is live.
     static func isLive(_ session: URL, activity: CleanupActivity, now: Date,
-                       ignoringDirectoryTimestamps: Set<String> = []) -> Bool {
+                       ignoringDirectoryTimestamps: [String: FolderSurvey.DirectoryTimestampSnapshot] = [:]) -> Bool {
         if activity.contains(session) { return true }
         guard let survey = try? FolderSurvey.read(session, gitAllowedUnder: nil,
                                                   ignoringDirectoryTimestamps: ignoringDirectoryTimestamps) else { return true }

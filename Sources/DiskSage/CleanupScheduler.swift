@@ -55,6 +55,13 @@ struct CleanupScheduler {
                                 } catch {
                                     result = CleanupItemResult(candidate: candidate, removedBytes: 0, errorDescription: error.localizedDescription)
                                 }
+                                if (result.succeeded || result.removedBytes > 0),
+                                   let session = ClaudeSessionActivity.session(containing: candidate.url) {
+                                    let parentURL = CleanupPath.fileURL(candidate.url).deletingLastPathComponent()
+                                    if let snapshot = FolderSurvey.DirectoryTimestampSnapshot(url: parentURL) {
+                                        batchContext.recordCleanedSessionParent(parentURL.path, snapshot: snapshot, forSession: session.path)
+                                    }
+                                }
                                 counter.flush()
                                 continuation.resume(returning: Completed(index: index, result: result))
                             }
@@ -65,11 +72,6 @@ struct CleanupScheduler {
                 if completed.result.succeeded,
                    completed.result.candidate.deletionMode == .item || completed.result.candidate.deletionMode == .projectCache {
                     batchContext.recordDeletedItem(completed.result.candidate.url)
-                }
-                if (completed.result.succeeded || completed.result.removedBytes > 0),
-                   let session = ClaudeSessionActivity.session(containing: completed.result.candidate.url) {
-                    let parent = CleanupPath.fileURL(completed.result.candidate.url).deletingLastPathComponent().path
-                    batchContext.recordCleanedSessionParent(parent, forSession: session.path)
                 }
                 active.remove(completed.index)
                 results[completed.index] = completed.result

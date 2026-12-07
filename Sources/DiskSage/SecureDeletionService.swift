@@ -33,7 +33,7 @@ typealias CleanupAction = @Sendable ([CleanupCandidate], CleanupTrigger,
 final class CleanupBatchContext: @unchecked Sendable {
     private let lock = NSLock()
     private var deletedItemPaths: Set<String> = []
-    private var cleanedSessionParents: [String: Set<String>] = [:]
+    private var cleanedSessionParents: [String: [String: FolderSurvey.DirectoryTimestampSnapshot]] = [:]
 
     func recordDeletedItem(_ url: URL) {
         let path = CleanupPath.fileURL(url).path
@@ -44,18 +44,20 @@ final class CleanupBatchContext: @unchecked Sendable {
         lock.withLock { deletedItemPaths }
     }
 
-    func recordCleanedSessionParent(_ parentPath: String, forSession sessionPath: String) {
+    func recordCleanedSessionParent(_ parentPath: String,
+                                    snapshot: FolderSurvey.DirectoryTimestampSnapshot,
+                                    forSession sessionPath: String) {
         let canonicalParent = CleanupPath.fileURL(URL(fileURLWithPath: parentPath)).path
         let canonicalSession = CleanupPath.fileURL(URL(fileURLWithPath: sessionPath)).path
         guard canonicalParent.hasPrefix(canonicalSession + "/") else { return }
         lock.withLock {
-            _ = cleanedSessionParents[canonicalSession, default: []].insert(canonicalParent)
+            cleanedSessionParents[canonicalSession, default: [:]][canonicalParent] = snapshot
         }
     }
 
-    func ignoredSessionParents(forSession sessionPath: String) -> Set<String> {
+    func ignoredSessionParents(forSession sessionPath: String) -> [String: FolderSurvey.DirectoryTimestampSnapshot] {
         let canonicalSession = CleanupPath.fileURL(URL(fileURLWithPath: sessionPath)).path
-        return lock.withLock { cleanedSessionParents[canonicalSession] ?? [] }
+        return lock.withLock { cleanedSessionParents[canonicalSession] ?? [:] }
     }
 }
 
@@ -124,7 +126,7 @@ struct CleanupService: Sendable {
                         } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
                             let ignoredParents = ClaudeSessionActivity.session(containing: candidate.url).map {
                                 context.ignoredSessionParents(forSession: $0.path)
-                            } ?? []
+                            } ?? [:]
                             try TemporaryBuildInspector.verifyBeforeDeletion(
                                 candidate, activity: currentActivity, now: currentDate, home: home,
                                 ignoringSessionDirectoryTimestamps: ignoredParents
@@ -168,7 +170,7 @@ struct CleanupService: Sendable {
                     } else if wholeFolder || TemporaryBuildOutput.kind(of: candidate.url, home: home) != nil {
                         let ignoredParents = ClaudeSessionActivity.session(containing: candidate.url).map {
                             context.ignoredSessionParents(forSession: $0.path)
-                        } ?? []
+                        } ?? [:]
                         try TemporaryBuildInspector.verifyBeforeDeletion(
                             candidate, activity: currentActivity, now: currentDate, home: home,
                             ignoringSessionDirectoryTimestamps: ignoredParents
