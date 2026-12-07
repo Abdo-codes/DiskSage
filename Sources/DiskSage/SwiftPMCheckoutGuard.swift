@@ -198,12 +198,10 @@ enum SwiftPMCheckoutGuard {
         guard stash.code == 1 else {
             throw FeatureFailure(message: "SwiftPM checkout \(checkout.lastPathComponent) has a stash.")
         }
-        // Refuse changed, untracked, or ignored files.
+        // Refuse changed, untracked, or ignored files, except Xcode-generated `.swiftpm/xcode/` metadata and `.DS_Store`.
         let status = try git.run(dir, base + ["status", "--porcelain=v1", "-z", "--untracked-files=all",
                                               "--ignored=matching", "--ignore-submodules=none"])
-        guard status.data.isEmpty else {
-            throw FeatureFailure(message: "SwiftPM checkout \(checkout.lastPathComponent) has local changes or untracked files.")
-        }
+        try verifyCleanStatus(status.data, in: checkout)
         // Refuse assume-unchanged, skip-worktree, or unverified submodules.
         let blockers = try git.indexBlockers(dir)
         guard blockers.isEmpty else {
@@ -234,6 +232,158 @@ enum SwiftPMCheckoutGuard {
         guard try git.text(dir, revArgs).isEmpty else {
             throw FeatureFailure(message: "SwiftPM checkout \(checkout.lastPathComponent) has local-only commits.")
         }
+    }
+
+    private static func verifyCleanStatus(_ data: Data, in checkout: URL) throws {
+        guard !data.isEmpty else { return }
+        let failureMessage = "SwiftPM checkout \(checkout.lastPathComponent) has local changes or untracked files."
+        var needsSwiftPMMetadataCheck = false
+        for record in data.split(separator: 0, omittingEmptySubsequences: true) {
+            guard let line = String(data: Data(record), encoding: .utf8),
+                  line.count >= 4,
+                  line[line.index(line.startIndex, offsetBy: 2)] == " " else {
+                throw FeatureFailure(message: failureMessage)
+            }
+            let xy = String(line.prefix(2))
+            let relPath = String(line.dropFirst(3))
+            guard xy == "!!" || xy == "??" else {
+                throw FeatureFailure(message: failureMessage)
+            }
+            if relPath == ".swiftpm/" || relPath == ".swiftpm/xcode/" || relPath.hasPrefix(".swiftpm/xcode/") || relPath == ".swiftpm/.DS_Store" {
+                needsSwiftPMMetadataCheck = true
+                if relPath.hasSuffix("/.DS_Store") {
+                    try verifyRegularDSStore(relativePath: relPath, in: checkout)
+                }
+            } else if relPath == ".DS_Store" || relPath.hasSuffix("/.DS_Store") {
+                try verifyRegularDSStore(relativePath: relPath, in: checkout)
+            } else {
+                throw FeatureFailure(message: failureMessage)
+            }
+        }
+        if needsSwiftPMMetadataCheck {
+            try verifyXcodeSwiftPMMetadata(in: checkout)
+        }
+    }
+
+    private static func verifyRegularDSStore(relativePath: String, in checkout: URL) throws {
+        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty, parts.last == ".DS_Store",
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+            throw FeatureFailure(message: "SwiftPM checkout \(checkout.lastPathComponent) has an unsafe .DS_Store entry.")
+        }
+        var current = CleanupPath.fileURL(checkout)
+        let uid = getuid()
+        let protectedFlags = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+        for (index, component) in parts.enumerated() {
+            current.append(path: component)
+            var info = stat()
+            let expectedType = index == parts.count - 1 ? S_IFREG : S_IFDIR
+            guard lstat(current.path, &info) == 0,
+                  (info.st_mode & S_IFMT) == expectedType,
+                  info.st_uid == uid,
+                  info.st_flags & protectedFlags == 0 else {
+                throw FeatureFailure(message: "SwiftPM checkout \(checkout.lastPathComponent) has an unsafe .DS_Store entry.")
+            }
+        }
+    }
+
+    private static func verifyXcodeSwiftPMMetadata(in checkout: URL, maximumEntries: Int = 500) throws {
+        let swiftPM = CleanupPath.fileURL(checkout.appending(path: ".swiftpm", directoryHint: .isDirectory))
+        let unexpectedMessage = "SwiftPM checkout \(checkout.lastPathComponent) has unexpected files inside .swiftpm."
+        let uid = getuid()
+        let protectedFlags = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+        var rootInfo = stat()
+        guard lstat(swiftPM.path, &rootInfo) == 0,
+              (rootInfo.st_mode & S_IFMT) == S_IFDIR,
+              rootInfo.st_uid == uid,
+              rootInfo.st_flags & protectedFlags == 0 else {
+            throw FeatureFailure(message: unexpectedMessage)
+        }
+        var failed = false, visited = 0
+        guard let walker = FileManager.default.enumerator(
+            at: swiftPM,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey],
+            options: [],
+            errorHandler: { _, _ in failed = true; return false }
+        ) else {
+            throw FeatureFailure(message: unexpectedMessage)
+        }
+        for case let rawURL as URL in walker {
+            try Task.checkCancellation()
+            visited += 1
+            guard visited <= maximumEntries else {
+                throw FeatureFailure(message: "SwiftPM metadata inspection exceeded its safety limit.")
+            }
+            let url = CleanupPath.fileURL(rawURL)
+            var info = stat()
+            guard lstat(url.path, &info) == 0,
+                  info.st_uid == uid,
+                  info.st_flags & protectedFlags == 0 else {
+                throw FeatureFailure(message: unexpectedMessage)
+            }
+            let fileType = info.st_mode & S_IFMT
+            guard fileType == S_IFDIR || fileType == S_IFREG else {
+                throw FeatureFailure(message: unexpectedMessage)
+            }
+            let name = url.lastPathComponent
+            if name.lowercased() == ".git" || name == "commondir" || name == "gitdir" {
+                throw FeatureFailure(message: unexpectedMessage)
+            }
+            if name == "HEAD", fileType == S_IFREG {
+                let parent = url.deletingLastPathComponent()
+                if isRealDir(parent.appending(path: "objects")) || isRealDir(parent.appending(path: "refs")) {
+                    throw FeatureFailure(message: unexpectedMessage)
+                }
+            }
+            guard url.pathComponents.count > swiftPM.pathComponents.count else {
+                throw FeatureFailure(message: unexpectedMessage)
+            }
+            let parts = Array(url.pathComponents.dropFirst(swiftPM.pathComponents.count))
+            guard isAllowedXcodeSwiftPMPath(components: parts, isDirectory: fileType == S_IFDIR) else {
+                throw FeatureFailure(message: unexpectedMessage)
+            }
+        }
+        guard !failed else {
+            throw FeatureFailure(message: unexpectedMessage)
+        }
+    }
+
+    private static func isAllowedXcodeSwiftPMPath(components: [String], isDirectory: Bool) -> Bool {
+        if components == [".DS_Store"] { return !isDirectory }
+        if components == ["xcode"] { return isDirectory }
+        guard components.first == "xcode" else { return false }
+        let sub = Array(components.dropFirst())
+        if !isDirectory && sub.last == ".DS_Store" { return true }
+        switch sub {
+        case ["package.xcworkspace"], ["package.xcworkspace", "xcshareddata"],
+             ["package.xcworkspace", "xcshareddata", "xcschemes"],
+             ["package.xcworkspace", "xcuserdata"],
+             ["xcshareddata"], ["xcshareddata", "xcschemes"], ["xcuserdata"]:
+            return isDirectory
+        case ["package.xcworkspace", "contents.xcworkspacedata"],
+             ["package.xcworkspace", "xcshareddata", "WorkspaceSettings.xcsettings"],
+             ["package.xcworkspace", "xcshareddata", "IDEWorkspaceChecks.plist"],
+             ["xcshareddata", "WorkspaceSettings.xcsettings"],
+             ["xcshareddata", "IDEWorkspaceChecks.plist"]:
+            return !isDirectory
+        default:
+            break
+        }
+        if sub.count == 4, sub.starts(with: ["package.xcworkspace", "xcshareddata", "xcschemes"]), let last = sub.last {
+            return !isDirectory && (last.hasSuffix(".xcscheme") || last == "xcschememanagement.plist")
+        }
+        if sub.count == 3, sub.starts(with: ["xcshareddata", "xcschemes"]), let last = sub.last {
+            return !isDirectory && (last.hasSuffix(".xcscheme") || last == "xcschememanagement.plist")
+        }
+        let userDataPrefixes = [["xcuserdata"], ["package.xcworkspace", "xcuserdata"]]
+        for prefix in userDataPrefixes where sub.starts(with: prefix) {
+            let rest = Array(sub.dropFirst(prefix.count))
+            guard let bundle = rest.first,
+                  bundle.hasSuffix(".xcuserdatad"),
+                  bundle.count > ".xcuserdatad".count else { return false }
+            return rest.count == 1 ? isDirectory : true
+        }
+        return false
     }
 
     private static func tagRefs(dir: String, baseArgs: [String], git: WorktreeGitProcess) throws -> [String: String] {

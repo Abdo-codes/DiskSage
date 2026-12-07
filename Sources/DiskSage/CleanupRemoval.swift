@@ -4,9 +4,11 @@ import Foundation
 struct CleanupRemoval: Equatable, Sendable {
     let removedBytes: Int64
     let skippedFiles: Int
+    var overrideNote: String? = nil
 
     var note: String? {
-        switch skippedFiles {
+        if let overrideNote { return overrideNote }
+        return switch skippedFiles {
         case 0: nil
         case 1: "Kept 1 file that changed after the scan."
         default: "Kept \(skippedFiles) files that changed after the scan."

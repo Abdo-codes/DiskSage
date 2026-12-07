@@ -38,11 +38,19 @@ enum GeneratedFileDeleter {
         return candidate
     }
 
-    /// True when the whole-folder rule offers this folder. Only a scan that also offers whole folders uses it. The time comes from `cutoff`, so the scan and the deletion agree.
+    /// True when the whole-folder rule offers this folder as low risk. Only a scan that also offers whole folders uses it. The time comes from `cutoff`, so the scan and the deletion agree.
     static func wholeFolderRule(activity: CleanupActivity, cutoff: Date, home: URL,
                                 authorizedRoots: [URL]? = nil) -> (URL) -> Bool {
         let now = cutoff.addingTimeInterval(GeneratedCleanupPolicy.minimumAge)
-        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home, authorizedRoots: authorizedRoots) != nil }
+        return { TemporaryBuildInspector.inspect($0, activity: activity, now: now, home: home, authorizedRoots: authorizedRoots)?.risk == .low }
+    }
+
+    static func hasDeletedDescendant(in deletedPaths: Set<String>, ancestor: URL) -> Bool {
+        guard !deletedPaths.isEmpty else { return false }
+        let prefix = CleanupPath.fileURL(ancestor).path.precomposedStringWithCanonicalMapping.lowercased() + "/"
+        return deletedPaths.contains {
+            $0.precomposedStringWithCanonicalMapping.lowercased().hasPrefix(prefix)
+        }
     }
 
     /// Removes the scanned files that are still unchanged. Files that are new, changed or gone since the scan stay.
@@ -50,6 +58,7 @@ enum GeneratedFileDeleter {
     static func delete(_ candidate: CleanupCandidate, policy: SafetyPolicy = SafetyPolicy(),
                        activity: Activity = { try CleanupActivity.capture() },
                        now: () -> Date = Date.init,
+                       alreadyDeletedChildren: Set<String> = [],
                        beforeEntry: (Int) throws -> Void = { _ in }, entryRemoved: () -> Void) throws -> CleanupRemoval {
         try policy.validate(candidate)
         guard let snapshot = candidate.generatedSnapshot else { throw SecureDeletionError.identityChanged }
@@ -62,13 +71,19 @@ enum GeneratedFileDeleter {
             activity: GeneratedActivityScope.of(candidate.url, rule: snapshot.rule, home: policy.home),
             handsOff: handsOff)
         guard inventory.rootIdentity == candidate.identity else { throw SecureDeletionError.identityChanged }
-        let entries = try unchangedEntries(inventory, snapshot: snapshot, size: candidate.size).sorted { lhs, rhs in
+        let hasDeletedChild = hasDeletedDescendant(in: alreadyDeletedChildren, ancestor: candidate.url)
+        let entries = try unchangedEntries(inventory, snapshot: snapshot, size: candidate.size,
+                                           hasDeletedDescendant: hasDeletedChild).sorted { lhs, rhs in
             let lhsParent = lhs.parts.dropLast()
             let rhsParent = rhs.parts.dropLast()
             if !lhsParent.elementsEqual(rhsParent) {
                 return lhsParent.lexicographicallyPrecedes(rhsParent)
             }
             return (lhs.parts.last ?? "") < (rhs.parts.last ?? "")
+        }
+        if entries.isEmpty {
+            return CleanupRemoval(removedBytes: 0, skippedFiles: snapshot.fileCount,
+                                  overrideNote: "Already removed with a selected project folder.")
         }
         try activity().requireIdle(candidate.url, rule: snapshot.rule)
         var removedBytes: Int64 = 0, removedFiles = 0
@@ -191,13 +206,17 @@ enum GeneratedFileDeleter {
     /// The fresh entries that the scan also listed with the same path and stamp.
     /// A snapshot without fingerprints needs the whole inventory to match, as before.
     static func unchangedEntries(_ inventory: GeneratedFileInventory, snapshot: GeneratedCleanupSnapshot,
-                                 size: Int64) throws -> [GeneratedFileEntry] {
+                                 size: Int64, hasDeletedDescendant: Bool = false) throws -> [GeneratedFileEntry] {
         if inventory.digest == snapshot.digest, inventory.entries.count == snapshot.fileCount, inventory.bytes == size {
             return inventory.entries
         }
         guard let known = snapshot.knownEntries else { throw SecureDeletionError.identityChanged }
         let entries = inventory.entries.filter { known.contains($0.fingerprint) }
-        guard !entries.isEmpty, entries.count <= snapshot.fileCount else { throw SecureDeletionError.identityChanged }
+        guard entries.count <= snapshot.fileCount else { throw SecureDeletionError.identityChanged }
+        if entries.isEmpty {
+            guard hasDeletedDescendant else { throw SecureDeletionError.identityChanged }
+            return []
+        }
         return entries
     }
 
