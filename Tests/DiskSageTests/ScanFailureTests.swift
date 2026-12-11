@@ -9,6 +9,7 @@ struct ScanFailureTests {
         let old = FeatureTestSupport.candidate("old")
         var state = AppFeature.State()
         state.candidates = [old]
+        state.scanWarnings = ["Build folders were skipped."]
         let failure = FeatureFailure(message: "lsof exceeded its output limit.")
         let store = FeatureTestSupport.store(state) { $0.diskSage.scan = { throw failure } }
         await store.send(.scanRequested(.review)) {
@@ -20,7 +21,29 @@ struct ScanFailureTests {
             $0.errorMessage = failure.message; $0.statusMessage = "Scan failed"
         }
         #expect(store.state.candidates == [old])
+        #expect(store.state.scanWarnings == state.scanWarnings)
         await store.finish()
+    }
+
+    @Test func emptyPartialScanOpensWarningsUntilACompleteScanReplacesIt() async {
+        let store = FeatureTestSupport.store {
+            $0.diskSage.scan = { ScanReport(candidates: [], warnings: ["Build folders were skipped."]) }
+        }
+        store.exhaustivity = .off
+        await store.send(.scanRequested(.review))
+        await store.receive(\.scanFinished)
+        #expect(store.state.statusMessage == "Scan incomplete")
+        #expect(store.state.dashboardPresentation.primaryAction == .review)
+        #expect(store.state.dashboardPresentation.reviewSection == "caches")
+        #expect(!store.state.dashboardPresentation.canCleanNow)
+        #expect(store.state.pendingDeletionRequest == nil)
+
+        store.dependencies.diskSage.scan = { ScanReport(candidates: []) }
+        await store.send(.scanRequested(.review))
+        await store.receive(\.scanFinished)
+        #expect(store.state.scanWarnings.isEmpty)
+        #expect(store.state.dashboardPresentation.primaryAction == .scan)
+        #expect(store.state.statusMessage == "Nothing reclaimable found")
     }
 
     @Test func scanWarningIsShownWithTheResults() async {
@@ -33,8 +56,8 @@ struct ScanFailureTests {
             $0.activityRevision = 1; $0.operation = .scanning; $0.operationID = FeatureTestSupport.id(0)
             $0.statusMessage = "Scanning generated files…"
         }
-        await store.receive(.scanWarned(FeatureTestSupport.id(0), [warning])) { $0.scanWarnings = [warning] }
-        await store.receive(.scanFinished(FeatureTestSupport.id(0), .review, [found], 100, DashboardSnapshot())) {
+        await store.receive(.scanFinished(FeatureTestSupport.id(0), .review, [found], 100, DashboardSnapshot(), warnings: [warning])) {
+            $0.scanWarnings = [warning]
             $0.candidates = [found]; $0.selection = [found.id]; $0.freeSpaceBytes = 100
             $0.lastScanDate = FeatureTestSupport.epoch; $0.dashboardRevision = 1
             $0.operation = .idle; $0.operationID = nil; $0.statusMessage = "Found 1 candidates"
@@ -53,7 +76,7 @@ struct ScanFailureTests {
         }
         store.exhaustivity = .off
         await store.send(.monitorTick)
-        await store.receive(\.scanWarned) { $0.scanWarnings = ["A folder was skipped."] }
+        await store.receive(\.scanFinished) { $0.scanWarnings = ["A folder was skipped."] }
         await store.receive(\.cleanupFinished) { $0.candidates = []; $0.cleanupReport = report }
         #expect(store.state.scanWarnings == ["A folder was skipped."])
         #expect(store.state.errorMessage == nil)
