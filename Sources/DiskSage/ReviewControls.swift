@@ -27,6 +27,7 @@ struct ReviewHeader: View {
                 }
                 AgentReviewButton(model: model)
             }
+            if let progress = model.scanProgress { ScanProgressView(progress: progress) }
             if let error = model.errorMessage, error != model.cleanupReport?.loggingError {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     .textSelection(.enabled)

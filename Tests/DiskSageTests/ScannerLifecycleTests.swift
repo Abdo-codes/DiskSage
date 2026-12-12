@@ -4,6 +4,36 @@ import Testing
 @testable import DiskSage
 
 struct ScannerLifecycleTests {
+    @Test func detachedScanReportsStagesOnlyToItsCaller() async throws {
+        let stages = LockIsolated<[ScanProgress.Stage]>([])
+        let scanner = DiskScanner(locations: [], activity: { .idle })
+        _ = try await ScanProgress.$update.withValue({ stage in stages.withValue { $0.append(stage) } }) {
+            try await scanner.report()
+        }
+        _ = try await scanner.report()
+        #expect(stages.value == [.activity, .discovery, .generatedFiles, .finalizing])
+    }
+
+    @MainActor @Test func progressBelongsToTheCurrentScanAndClearsOnCancellation() async {
+        let id = FeatureTestSupport.id(42)
+        let store = FeatureTestSupport.store(AppFeature.State(operation: .scanning, operationID: id))
+        await store.send(.scanAdvanced(FeatureTestSupport.id(41), .discovery))
+        await store.send(.scanAdvanced(id, .activity)) {
+            $0.scanProgress = ScanProgress(started: FeatureTestSupport.epoch, stage: .activity)
+        }
+        await store.send(.scanAdvanced(id, .builds(completed: 1, total: 3))) {
+            $0.scanProgress?.stage = .builds(completed: 1, total: 3)
+        }
+        await store.send(.cancelOperation) {
+            $0.operation = .idle
+            $0.operationID = nil
+            $0.scanProgress = nil
+            $0.activityRevision = 1
+            $0.statusMessage = "Operation cancelled"
+        }
+        await store.send(.scanAdvanced(id, .finalizing))
+    }
+
     @Test func scannerOffersAllowedFixtureButRejectsSymlinkedAncestor() throws {
         let fakeHome = URL(fileURLWithPath: "/private/tmp/DS-test-home-\(UUID())", isDirectory: true)
         let root = fakeHome.appending(path: "Developer/scan-test")

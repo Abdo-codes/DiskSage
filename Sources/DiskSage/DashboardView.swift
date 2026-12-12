@@ -68,6 +68,7 @@ private struct DashboardContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             DiskUsageCard(usage: model.diskUsage)
+            if let progress = model.scanProgress { ScanProgressView(progress: progress) }
             Divider()
             CleanupOverviewCard(breakdown: CleanupBreakdown(candidates: model.candidates),
                                 count: model.candidates.count, scanning: model.isScanning, hasScanned: model.lastScanDate != nil,

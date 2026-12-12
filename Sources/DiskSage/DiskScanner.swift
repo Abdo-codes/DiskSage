@@ -48,10 +48,13 @@ struct DiskScanner: Sendable {
 
     /// Throws when the activity check fails. An empty result means that the scan ran and found nothing.
     func report() async throws -> ScanReport {
+        let update = ScanProgress.update
         let task = Task.detached(priority: .utility) { [locations, activity, inventoryLimit, maxConcurrency, maximumCandidates, home] in
-            try await Self.scanConcurrently(locations: locations, activity: activity,
-                                            inventoryLimit: inventoryLimit, maxConcurrency: maxConcurrency,
-                                            maximumCandidates: maximumCandidates, home: home)
+            try await ScanProgress.$update.withValue(update) {
+                try await Self.scanConcurrently(locations: locations, activity: activity,
+                                                inventoryLimit: inventoryLimit, maxConcurrency: maxConcurrency,
+                                                maximumCandidates: maximumCandidates, home: home)
+            }
         }
         return try await withTaskCancellationHandler {
             if Task.isCancelled { task.cancel() }
@@ -70,12 +73,14 @@ struct DiskScanner: Sendable {
                                          inventoryLimit: Int, maxConcurrency: Int, maximumCandidates: Int, home: URL) async throws -> ScanReport {
         guard !Task.isCancelled else { return ScanReport(candidates: []) }
         // A failed/incomplete activity check never turns into permission to delete. It is an error, not an empty disk.
+        await ScanProgress.update?(.activity)
         let currentActivity: CleanupActivity
         do { currentActivity = try activity() } catch {
             throw FeatureFailure(message: "The scan could not check which folders are in use: \(error.localizedDescription)")
         }
         #if MAC_APP_STORE
         if locations == nil {
+            await ScanProgress.update?(.authorizedFolders)
             return try SandboxBookmarkStore.shared.withActiveAccess { grantedRoots in
                 SandboxDiskScanner.scan(
                     grantedRoots: grantedRoots,
@@ -87,10 +92,11 @@ struct DiskScanner: Sendable {
             }
         }
         #endif
+        await ScanProgress.update?(.discovery)
         var seeds = locations ?? defaultLocations(home: home)
         var wholeFolders: [CleanupCandidate] = [], warnings: [String] = []
         if locations == nil {
-            let branches = await scanWholeFolderInventories(activity: currentActivity, home: home)
+            let branches = await scanWholeFolderInventories(activity: currentActivity, home: home, maxConcurrency: maxConcurrency)
             guard !Task.isCancelled else { return ScanReport(candidates: []) }
             for branch in branches {
                 wholeFolders += branch.candidates
@@ -101,6 +107,7 @@ struct DiskScanner: Sendable {
                 }
             }
         }
+        await ScanProgress.update?(.generatedFiles)
         let uniqueSeeds = deduplicatedSeeds(seeds)
         let seedResults = await inspectSeeds(uniqueSeeds, activity: currentActivity, home: home,
                                              inventoryLimit: inventoryLimit, maxConcurrency: maxConcurrency)
@@ -110,6 +117,7 @@ struct DiskScanner: Sendable {
             if let candidate = result.candidate { candidates.append(candidate) }
             if let warning = result.warning { warnings.append(warning) }
         }
+        await ScanProgress.update?(.finalizing)
         let offered = validated(candidates + wholeFolders, home: home)
             .sorted { lhs, rhs in
                 if lhs.size != rhs.size { return lhs.size > rhs.size }
@@ -121,7 +129,7 @@ struct DiskScanner: Sendable {
         return ScanReport(candidates: offered, warnings: Task.isCancelled ? [] : warnings)
     }
 
-    private static func scanWholeFolderInventories(activity: CleanupActivity, home: URL) async -> [WholeFolderBranch] {
+    private static func scanWholeFolderInventories(activity: CleanupActivity, home: URL, maxConcurrency: Int) async -> [WholeFolderBranch] {
         await withTaskGroup(of: WholeFolderBranch.self) { group in
             group.addTask {
                 var discoveryWarnings: [String] = []
@@ -132,7 +140,9 @@ struct DiskScanner: Sendable {
                     return result.directories
                 }
                 guard !Task.isCancelled else { return WholeFolderBranch(index: 0) }
-                let temporary = TemporaryBuildInspector.scan(discovered: discovered, activity: activity, home: home)
+                let temporary = await TemporaryBuildInspector.scan(discovered: discovered, activity: activity, home: home,
+                                                                   maxConcurrency: maxConcurrency)
+                await ScanProgress.update?(.inventories)
                 return WholeFolderBranch(index: 0, candidates: temporary.candidates,
                                          generatedRoots: temporary.generatedRoots, warnings: discoveryWarnings)
             }

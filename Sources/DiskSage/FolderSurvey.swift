@@ -58,7 +58,8 @@ struct FolderSurvey: Sendable {
     ///   locked flags, symlinks, subsequent mutations, and all descendants are still inspected.
     static func read(_ root: URL, gitAllowedUnder: Set<String>? = [], allowSymlinkedGitUnder: Set<String> = [],
                      maximumEntries: Int = 1_000_000,
-                     ignoringDirectoryTimestamps: [String: DirectoryTimestampSnapshot] = [:]) throws -> Self {
+                     ignoringDirectoryTimestamps: [String: DirectoryTimestampSnapshot] = [:],
+                     acceptsChangeDate: (Date) -> Bool = { _ in true }) throws -> Self {
         let root = CleanupPath.fileURL(root)
         let rootPath = root.path.precomposedStringWithCanonicalMapping
         let ignoredDirectories = Dictionary(ignoringDirectoryTimestamps.map { key, value in
@@ -66,6 +67,10 @@ struct FolderSurvey: Sendable {
         }) { _, latest in latest }
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey]
         var newest = try inspectedEntry(of: root).date ?? Date(timeIntervalSince1970: 0)
+        // An ineligible timestamp can only get newer as the walk continues.
+        guard acceptsChangeDate(newest) else { throw FeatureFailure(message: "Folder changed too recently.") }
+        let rootDepth = root.pathComponents.count
+        let keySet = Set(keys)
         var failed = false
         guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys, options: [],
             errorHandler: { _, _ in failed = true; return false }) else {
@@ -77,14 +82,18 @@ struct FolderSurvey: Sendable {
             count += 1
             guard count <= maximumEntries else { throw FeatureFailure(message: "The folder is too large to check safely.") }
             // A dangling link has no values; its own times still come from lstat below.
-            let values = (try? url.resourceValues(forKeys: Set(keys))) ?? URLResourceValues()
-            let canonicalPath = CleanupPath.fileURL(url).path.precomposedStringWithCanonicalMapping
-            let expectedSnapshot = canonicalPath != rootPath ? ignoredDirectories[canonicalPath] : nil
-            let entry = try inspectedEntry(of: url, ignoringExpectedSnapshot: expectedSnapshot)
-            if let changeDate = entry.date {
-                newest = max(newest, changeDate)
+            let values = (try? url.resourceValues(forKeys: keySet)) ?? URLResourceValues()
+            var expectedSnapshot: DirectoryTimestampSnapshot?
+            if !ignoredDirectories.isEmpty {
+                let canonicalPath = CleanupPath.fileURL(url).path.precomposedStringWithCanonicalMapping
+                if canonicalPath != rootPath { expectedSnapshot = ignoredDirectories[canonicalPath] }
             }
-            let parts = Array(url.pathComponents.dropFirst(root.pathComponents.count))
+            let entry = try inspectedEntry(of: url, ignoringExpectedSnapshot: expectedSnapshot)
+            if let changeDate = entry.date, changeDate > newest {
+                guard acceptsChangeDate(changeDate) else { throw FeatureFailure(message: "Folder changed too recently.") }
+                newest = changeDate
+            }
+            let parts = url.pathComponents.dropFirst(rootDepth)
             let symlinkedDotGitAllowed = entry.isSymlink && url.lastPathComponent.lowercased() == ".git" &&
                 (parts.first.map(allowSymlinkedGitUnder.contains) ?? false)
             if let allowed = gitAllowedUnder, !symlinkedDotGitAllowed, isGitData(url, values: values),

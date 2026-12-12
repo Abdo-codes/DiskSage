@@ -17,6 +17,7 @@ struct AppFeature {
         var operationID: UUID?
         var statusMessage = "Ready to scan"
         var errorMessage: String?
+        var scanProgress: ScanProgress?
         /// Places that the last scan did not check. They stay until the next scan, also through a cleanup.
         var scanWarnings: [String] = []
         var lastRecoveredBytes: Int64 = 0
@@ -72,6 +73,7 @@ struct AppFeature {
     enum ScanPurpose: Equatable, Sendable { case review, manualLowRisk, agent(UUID), automatic }
     enum Action: Equatable, Sendable {
         case scanRequested(ScanPurpose)
+        case scanAdvanced(UUID, ScanProgress.Stage)
         case scanFinished(UUID, ScanPurpose, [CleanupCandidate], Int64?, DashboardSnapshot, warnings: [String] = [])
         case scanFailed(UUID, ScanPurpose, FeatureFailure)
         case advisorRequested(AgentConfiguration)
@@ -127,7 +129,7 @@ struct AppFeature {
         Reduce { state, action in
             switch action {
             case let .worktrees(action): return reduceWorktrees(state: &state, action: action)
-            case .scanRequested, .scanFinished, .scanFailed, .advisorRequested, .advisorFinished, .cancelOperation:
+            case .scanRequested, .scanAdvanced, .scanFinished, .scanFailed, .advisorRequested, .advisorFinished, .cancelOperation:
                 return reduceOperations(state: &state, action: action)
             case .deleteApproved, .cleanupProgress, .cleanupFinished, .requestDeletion,
                  .requestLowRiskCleanup, .confirmDeletion, .dismissConfirmation:
