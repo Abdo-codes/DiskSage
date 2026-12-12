@@ -14,11 +14,7 @@ final class MCPServer {
 
     func run() {
         // stdout is reserved exclusively for newline-delimited JSON-RPC.
-        while let frame = try? LocalToolConnection.readFrame(STDIN_FILENO) {
-            if let reply = respond(to: frame) {
-                try? LocalToolConnection.writeFrame(reply, to: STDOUT_FILENO, maximumSize: Self.maximumResponseSize)
-            }
-        }
+        try? MCPStdio(input: STDIN_FILENO, output: STDOUT_FILENO).serve(respond)
     }
 
     func respond(to data: Data) -> Data? {
@@ -61,8 +57,9 @@ final class MCPServer {
                 let reply = try call(command)
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
-                let value = String(decoding: try encoder.encode(reply), as: UTF8.self)
-                let structured = try JSONSerialization.jsonObject(with: encoder.encode(reply))
+                let encoded = try encoder.encode(reply)
+                let value = String(decoding: encoded, as: UTF8.self)
+                let structured = try JSONSerialization.jsonObject(with: encoded)
                 return encode(result(["content": [["type": "text", "text": value]], "structuredContent": structured,
                     "isError": reply.error != nil], id: id))
             } catch let failure as MCPError {
