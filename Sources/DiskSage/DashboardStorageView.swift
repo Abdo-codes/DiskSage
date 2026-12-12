@@ -48,6 +48,7 @@ struct CleanupOverviewCard: View {
     let count: Int
     let scanning: Bool
     var hasScanned = true
+    var hasWarnings = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -84,12 +85,15 @@ struct CleanupOverviewCard: View {
                 }
                 .font(.callout)
                 Text("Sizes are estimates.").font(.caption).foregroundStyle(DashboardTheme.muted)
-            } else {
+            } else if scanning || !hasWarnings {
                 Group {
                     if scanning { Text("Finding caches and generated files…") }
                     else if hasScanned { Text("No cleanup candidates in the last scan.") }
                     else { Text("Scan to find generated files and caches.") }
                 }.font(.callout).foregroundStyle(DashboardTheme.muted)
+            }
+            if hasWarnings && !scanning {
+                DashboardWarning(message: "Some folders weren’t fully checked. Open Review for details.")
             }
         }
     }

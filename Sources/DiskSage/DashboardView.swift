@@ -70,7 +70,8 @@ private struct DashboardContent: View {
             DiskUsageCard(usage: model.diskUsage)
             Divider()
             CleanupOverviewCard(breakdown: CleanupBreakdown(candidates: model.candidates),
-                                count: model.candidates.count, scanning: model.isScanning, hasScanned: model.lastScanDate != nil)
+                                count: model.candidates.count, scanning: model.isScanning, hasScanned: model.lastScanDate != nil,
+                                hasWarnings: !model.scanWarnings.isEmpty)
             DashboardActions(model: model, openReview: openReview)
             if let error = model.errorMessage {
                 DashboardWarning(message: "\(error)", maximumLines: 3)

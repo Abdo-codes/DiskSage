@@ -55,6 +55,7 @@ struct DashboardPresentation {
     let candidateCount: Int
     let lowRiskCount: Int
     let awaitingConfirmation: Bool
+    var hasScanWarnings = false
     var reviewSection: String = "caches"
 
     var primaryAction: PrimaryAction {
@@ -63,7 +64,7 @@ struct DashboardPresentation {
         case .scanning, .automaticScan: return .scanProgress
         case .advising: return .advisorProgress
         case .cleaning, .automaticCleanup: return .cleanupProgress
-        case .idle: return candidateCount == 0 ? .scan : .review
+        case .idle: return candidateCount == 0 && !hasScanWarnings ? .scan : .review
         }
     }
     var isWorking: Bool { operation != .idle }
@@ -76,7 +77,9 @@ struct DashboardPresentation {
         case .scanProgress: return "View scan progress"
         case .advisorProgress: return "View advisor progress"
         case .cleanupProgress: return "View cleanup progress"
-        case .review: return "Review \(candidateCount) items"
+        case .review:
+            if candidateCount == 0 { return "Review scan warnings" }
+            return "Review \(candidateCount) items"
         case .scan: return hasScanned ? "Scan again" : "Scan for cleanup items"
         }
     }
@@ -92,6 +95,7 @@ extension AppFeature.State {
             candidateCount: candidates.count,
             lowRiskCount: lowRiskCandidates.count,
             awaitingConfirmation: pendingDeletionRequest != nil || (worktrees.pending != nil && !worktrees.removing),
+            hasScanWarnings: !scanWarnings.isEmpty,
             reviewSection: (worktreeConfirmation || worktreeActive) ? "worktrees" : "caches"
         )
     }

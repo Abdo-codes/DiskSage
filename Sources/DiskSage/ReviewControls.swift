@@ -31,9 +31,14 @@ struct ReviewHeader: View {
                 Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
                     .textSelection(.enabled)
             }
-            ForEach(model.scanWarnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
-                    .textSelection(.enabled)
+            if !model.scanWarnings.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    warnings.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { warnings }
+                        .scrollIndicators(.visible)
+                }
+                .frame(maxHeight: 80, alignment: .topLeading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             if !model.recommendationSummary.isEmpty {
                 Label(model.recommendationSummary, systemImage: "sparkles")
@@ -43,6 +48,20 @@ struct ReviewHeader: View {
             }
         }
         .padding(18)
+    }
+
+    private var warnings: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(model.scanWarnings.enumerated()), id: \.offset) { _, warning in
+                Label {
+                    Text(warning).textSelection(.enabled)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+                .font(.callout)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -117,7 +117,10 @@ struct CacheReviewView: View {
             }
         }
         .overlay {
-            if visibleCandidates.isEmpty {
+            if model.candidates.isEmpty && !model.scanWarnings.isEmpty && !model.isScanning && !model.isCleaningCaches {
+                ContentUnavailableView("Scan incomplete", systemImage: "exclamationmark.triangle",
+                    description: Text("See the scan warnings above for folders that weren’t fully checked."))
+            } else if visibleCandidates.isEmpty {
                 ContentUnavailableView(
                     model.isScanning ? "Scanning…" : (model.isCleaningCaches ? "Finishing cleanup…" : (model.candidates.isEmpty ? "No Candidates" : "No Matches")),
                     systemImage: model.isScanning ? "externaldrive" : "magnifyingglass",

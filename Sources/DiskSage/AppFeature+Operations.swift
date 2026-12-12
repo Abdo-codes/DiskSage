@@ -7,9 +7,10 @@ extension AppFeature {
         case let .scanRequested(purpose):
             guard !state.isBusy else { return .none }
             return beginScan(state: &state, purpose: purpose)
-        case let .scanFinished(id, purpose, results, available, dashboard):
+        case let .scanFinished(id, purpose, results, available, dashboard, warnings):
             guard state.operationID == id, state.isScanning else { return .none }
             state.candidates = results
+            state.scanWarnings = warnings
             if purpose == .automatic { state.selection.formIntersection(Set(results.map(\.id))) }
             else { state.selection = Set(results.filter { $0.risk == .low }.map(\.id)) }
             state.recommendations = [:]
@@ -20,18 +21,17 @@ extension AppFeature {
             state.apply(dashboard)
             state.operation = .idle
             state.operationID = nil
-            state.statusMessage = results.isEmpty ? "Nothing reclaimable found" : "Found \(results.count) candidates"
+            if results.isEmpty {
+                state.statusMessage = warnings.isEmpty ? "Nothing reclaimable found" : "Scan incomplete"
+            } else {
+                state.statusMessage = "Found \(results.count) candidates"
+            }
             switch purpose {
             case .review: return .none
             case .manualLowRisk: return requestLowRiskConfirmation(state: &state)
             case let .agent(job): return finishAgentScan(state: &state, jobID: job)
             case .automatic: return finishAutomaticScan(state: &state, available: available)
             }
-        case let .scanWarned(id, warnings):
-            // The scan finished, but some places were not checked. Show why, so a missing folder is never silent.
-            guard state.operationID == id, state.isScanning, !warnings.isEmpty else { return .none }
-            state.scanWarnings = warnings
-            return .none
         case let .scanFailed(id, purpose, failure):
             guard state.operationID == id, state.isScanning else { return .none }
             // The last list stays as it was. A failed scan proves nothing about the disk.
@@ -139,7 +139,6 @@ extension AppFeature {
         state.cleanupReport = nil
         state.cleanupFailures = []
         state.errorMessage = nil
-        state.scanWarnings = []
         state.statusMessage = purpose == .automatic ? "Low disk space detected; scanning low-risk items…" : "Scanning generated files…"
         return .run { [client] send in
             let report: ScanReport
@@ -153,8 +152,7 @@ extension AppFeature {
             guard !Task.isCancelled else { return }
             let available = await client.capacity()
             guard !Task.isCancelled else { return }
-            if !report.warnings.isEmpty { await send(.scanWarned(id, report.warnings)) }
-            await send(.scanFinished(id, purpose, report.candidates, available, dashboard))
+            await send(.scanFinished(id, purpose, report.candidates, available, dashboard, warnings: report.warnings))
         }.cancellable(id: CancelID.scan)
     }
 }
