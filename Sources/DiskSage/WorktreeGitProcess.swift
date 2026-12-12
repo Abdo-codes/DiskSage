@@ -55,6 +55,8 @@ struct WorktreeGitProcess: Sendable {
         process.standardOutput = pipe
         process.standardError = pipe
         process.standardInput = stdinPipe ?? FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
         try? pipe.fileHandleForWriting.close()
         if let stdinPipe, let input {
@@ -83,7 +85,7 @@ struct WorktreeGitProcess: Sendable {
                 throw FeatureFailure(message: tooLarge ? "\(name) exceeded its output limit."
                     : "\(name) was cancelled or exceeded its time limit.")
             }
-            usleep(10_000)
+            _ = exited.wait(timeout: .now() + .milliseconds(10))
         }
         process.waitUntilExit()
         // A child that keeps the pipe open must not block the result.

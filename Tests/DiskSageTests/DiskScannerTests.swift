@@ -143,7 +143,8 @@ struct DiskScannerTests {
         try plistData.write(to: f.base.appending(path: "\(orphanedDD)/info.plist"))
 
         // TemporaryBuildInspector.scan with default extraFolders must honor custom `home`.
-        let tempResult = TemporaryBuildInspector.scan(discovered: [], activity: .idle, now: future, home: f.base)
+        let tempResult = await TemporaryBuildInspector.scan(discovered: [], activity: .idle, now: future, home: f.base,
+                                                            bazelRoot: f.base.appending(path: "bazel"))
         let ecoCandidates = EcosystemCacheInventory.candidates(activity: .idle, now: future, home: f.base, minimumBytes: 1)
         let scanned = DiskScanner.validated(tempResult.candidates + ecoCandidates, home: f.base)
 

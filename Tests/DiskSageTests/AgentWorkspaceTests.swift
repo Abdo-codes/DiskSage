@@ -88,21 +88,21 @@ struct AgentWorkspaceTests {
         #expect(Set(AgentWorkspaceDiscovery.topLevel(temporaryRoot: f.base, claudeRoot: claude)) == [other, lane])
     }
 
-    @Test func discoveredSwiftPackageFolderIsOfferedWhole() throws {
+    @Test func discoveredSwiftPackageFolderIsOfferedWhole() async throws {
         let f = try TemporaryBuildFixture(); defer { f.remove() }
         try f.write("Documents/Codex/2026-11-08/yo/work/.build/workspace-state.json")
         try f.swiftPMClone(in: "Documents/Codex/2026-11-08/yo/work/.build", name: "pkg")
         let build = CleanupPath.fileURL(f.base.appending(path: "Documents/Codex/2026-11-08/yo/work/.build"))
-        let result = TemporaryBuildInspector.scan(discovered: [build], activity: .idle, now: f.later(hours: 30),
+        let result = await TemporaryBuildInspector.scan(discovered: [build], activity: .idle, now: f.later(hours: 30),
                                                   home: f.base, extraFolders: { [] })
         #expect(result.candidates.map(\.url) == [build])
         #expect(result.generatedRoots.isEmpty)
     }
 
-    @Test func aFolderFoundTwiceIsOfferedOnce() throws {
+    @Test func aFolderFoundTwiceIsOfferedOnce() async throws {
         let f = try TemporaryBuildFixture(); defer { f.remove() }
         let derived = try f.derivedData("app-derived")
-        let result = TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 30),
+        let result = await TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 30),
                                                   home: f.base, extraFolders: { [derived] })
         #expect(result.candidates.map(\.url) == [derived])
     }

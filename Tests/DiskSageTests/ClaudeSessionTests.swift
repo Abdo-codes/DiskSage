@@ -40,13 +40,13 @@ struct ClaudeSessionTests {
         #expect(TemporaryBuildInspector.inspect(scratchpad, activity: .idle, now: f.later(hours: 80)) == nil)
     }
 
-    @Test func liveSessionKeepsEvenCompiledFiles() throws {
+    @Test func liveSessionKeepsEvenCompiledFiles() async throws {
         let f = try fixture(); defer { f.remove() }
         let derived = try f.derivedData("abc/scratchpad/dd")
-        let live = TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 2), extraFolders: { [] })
+        let live = await TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 2), extraFolders: { [] })
         #expect(live.candidates.isEmpty && live.generatedRoots.isEmpty)
         let scratchpad = CleanupPath.fileURL(f.base.appending(path: "abc/scratchpad"))
-        let stale = TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 30),
+        let stale = await TemporaryBuildInspector.scan(discovered: [derived], activity: .idle, now: f.later(hours: 30),
             extraFolders: { [scratchpad] })
         // After a day the build folder can go automatically; the scratchpad still waits for three days.
         #expect(stale.candidates.map(\.url) == [derived])
@@ -59,12 +59,12 @@ struct ClaudeSessionTests {
         }
     }
 
-    @Test func staleScratchpadCoversTheBuildFoldersInside() throws {
+    @Test func staleScratchpadCoversTheBuildFoldersInside() async throws {
         let f = try fixture(); defer { f.remove() }
         let derived = try f.derivedData("abc/scratchpad/dd")
         let generated = try f.folder("abc/scratchpad/tool/.build")
         let scratchpad = CleanupPath.fileURL(f.base.appending(path: "abc/scratchpad"))
-        let result = TemporaryBuildInspector.scan(discovered: [derived, generated], activity: .idle,
+        let result = await TemporaryBuildInspector.scan(discovered: [derived, generated], activity: .idle,
             now: f.later(hours: 80), extraFolders: { [scratchpad] })
         #expect(result.candidates.map(\.url) == [scratchpad])
         #expect(result.generatedRoots.isEmpty)
@@ -92,14 +92,14 @@ struct ClaudeSessionTests {
         return CleanupPath.fileURL(f.base.appending(path: relative))
     }
 
-    @Test func postCleanupParentSnapshotAllowsMatchUntilResumedDeletionOrModification() throws {
+    @Test func postCleanupParentSnapshotAllowsMatchUntilResumedDeletionOrModification() async throws {
         let f = try fixture(); defer { f.remove() }
         let b1 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj1/.build")
         let b2 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj2/.build")
         let victimFile = try f.write("sess/scratchpad/proj1/existing.txt", bytes: 32)
         let batchNow = f.later(hours: 30)
 
-        let scan = TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
+        let scan = await TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
         let c2 = try #require(scan.candidates.first { $0.url == b2 })
 
         // Deleting b1 sets proj1's directory mtime to deletion time (`batchNow`).
@@ -142,7 +142,7 @@ struct ClaudeSessionTests {
         let b3 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj3/.build")
         let batchNow = f.later(hours: 30)
 
-        let scan = TemporaryBuildInspector.scan(discovered: [b1, b1Sim, b2, b3], activity: .idle, now: batchNow, extraFolders: { [] })
+        let scan = await TemporaryBuildInspector.scan(discovered: [b1, b1Sim, b2, b3], activity: .idle, now: batchNow, extraFolders: { [] })
         #expect(scan.candidates.count == 4)
 
         let logger = CleanupLogger(directory: logRoot)
@@ -165,7 +165,7 @@ struct ClaudeSessionTests {
             let b1 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj1/.build")
             let b2 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj2/.build")
             let batchNow = f.later(hours: 30)
-            let scan = TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
+            let scan = await TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
             #expect(scan.candidates.count == 2)
 
             let logger = CleanupLogger(directory: logRoot)
@@ -199,7 +199,7 @@ struct ClaudeSessionTests {
             let b1 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj1/.build")
             let b2 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj2/.build")
             let batchNow = f.later(hours: 30)
-            let scan = TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
+            let scan = await TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
             #expect(scan.candidates.count == 2)
 
             let logger = CleanupLogger(directory: logRoot)
@@ -234,7 +234,7 @@ struct ClaudeSessionTests {
             let b2 = try swiftPMBuildFolder(f, relative: "sess/scratchpad/proj2/.build")
             let existingFile = try f.write("sess/scratchpad/proj1/existing.txt", bytes: 32)
             let batchNow = f.later(hours: 30)
-            let scan = TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
+            let scan = await TemporaryBuildInspector.scan(discovered: [b1, b2], activity: .idle, now: batchNow, extraFolders: { [] })
             #expect(scan.candidates.count == 2)
 
             let logger = CleanupLogger(directory: logRoot)

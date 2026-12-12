@@ -1,8 +1,39 @@
 import Foundation
+import ComposableArchitecture
 import Testing
 @testable import DiskSage
 
 struct TemporaryBuildTests {
+    @Test func boundedInspectionPreservesOrderAndSkipsRejectedFolders() async {
+        let urls = (0..<12).map { URL(fileURLWithPath: "/fixture/\($0)") }
+        let counts = LockIsolated((active: 0, peak: 0))
+        let result = await TemporaryBuildInspector.inspectFolders(urls, limit: 2) { url in
+            counts.withValue {
+                $0.active += 1
+                $0.peak = max($0.peak, $0.active)
+            }
+            defer { counts.withValue { $0.active -= 1 } }
+            if url == urls[0] { Thread.sleep(forTimeInterval: 0.02) }
+            guard url != urls[4] else { return nil }
+            return CleanupCandidate(url: url, name: url.lastPathComponent, category: .build,
+                                    size: 100, risk: .low, reason: "Fixture")
+        }
+        #expect(counts.value.peak <= 2)
+        #expect(result.map(\.url) == urls.filter { $0 != urls[4] })
+    }
+
+    @Test func cancelledInspectionDoesNotPublishPartialResults() async {
+        let urls = (0..<8).map { URL(fileURLWithPath: "/fixture/\($0)") }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await TemporaryBuildInspector.inspectFolders(urls, limit: 4) { _ in
+                Issue.record("Cancelled inspection started work")
+                return nil
+            }
+        }
+        #expect(await task.value.isEmpty)
+    }
+
     @Test func derivedDataIsFoundByLayout() throws {
         let f = try TemporaryBuildFixture(); defer { f.remove() }
         let derived = try f.derivedData("app-derived")
@@ -81,22 +112,22 @@ struct TemporaryBuildTests {
 
     /// A folder that a running xcodebuild names as `-derivedDataPath` is never a candidate,
     /// even when it looks old enough.
-    @Test func runningBuildDerivedDataPathIsNeverAWholeFolderCandidate() throws {
+    @Test func runningBuildDerivedDataPathIsNeverAWholeFolderCandidate() async throws {
         let f = try TemporaryBuildFixture(); defer { f.remove() }
         let derived = try f.derivedData("live-derived")
         let build = Process()
         build.executableURL = URL(fileURLWithPath: "/bin/sh")
         build.arguments = ["-c", "while :; do sleep 0.2; done", "xcodebuild", "-derivedDataPath", derived.path]
         try build.run()
-        defer { build.terminate(); build.waitUntilExit() }
+        defer { if build.isRunning { build.terminate() } }
         var activity = CleanupActivity.idle
         for _ in 0..<50 where !activity.contains(derived) {
             activity = CleanupActivity(paths: try ProcessArgumentPaths.capture())
-            Thread.sleep(forTimeInterval: 0.1)
+            try await Task.sleep(for: .milliseconds(100))
         }
         #expect(activity.contains(derived))
         #expect(TemporaryBuildInspector.inspect(derived, activity: activity, now: f.later(hours: 48), home: f.home) == nil)
-        let result = TemporaryBuildInspector.scan(discovered: [derived], activity: activity, now: f.later(hours: 48),
+        let result = await TemporaryBuildInspector.scan(discovered: [derived], activity: activity, now: f.later(hours: 48),
             home: f.home, extraFolders: { [] })
         #expect(result.candidates.isEmpty)
     }
