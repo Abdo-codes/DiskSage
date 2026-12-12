@@ -49,6 +49,7 @@ struct CleanupOverviewCard: View {
     let scanning: Bool
     var hasScanned = true
     var hasWarnings = false
+    var affectedBySchedule = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -85,7 +86,7 @@ struct CleanupOverviewCard: View {
                 }
                 .font(.callout)
                 Text("Sizes are estimates.").font(.caption).foregroundStyle(DashboardTheme.muted)
-            } else if scanning || !hasWarnings {
+            } else if scanning || (!hasWarnings && !affectedBySchedule) {
                 Group {
                     if scanning { Text("Finding caches and generated files…") }
                     else if hasScanned { Text("No cleanup candidates in the last scan.") }

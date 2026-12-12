@@ -15,6 +15,7 @@ extension AppFeature {
                 "removed_entry_count": .integer(state.cleanupRemovedEntryCount),
                 "current_items": .object(Dictionary(uniqueKeysWithValues: state.cleanupActiveItems.map { ($0.key.uuidString, .string($0.value)) })),
                 "recommendation_count": .integer(state.recommendations.count), "advice_summary": .string(state.recommendationSummary),
+                "scan_affected_by_schedule": .bool(state.scanAffectedBySchedule),
                 "disk_usage": try .encode(state.diskUsage), "last_scan": try .encode(state.lastScanDate),
                 "error": try .encode(state.errorMessage), "scan_warnings": try .encode(state.scanWarnings),
                 "schedule_error": try .encode(state.scheduleError)]
@@ -67,6 +68,7 @@ extension AppFeature {
                 }
             var page = try ToolPage.make(values.map { candidateSummary($0, state: state) }, key: "candidates",
                 offset: args["offset"]?.integer ?? 0, limit: args["limit"]?.integer ?? 20).object!
+            page["scan_affected_by_schedule"] = .bool(state.scanAffectedBySchedule)
             page["last_scan"] = try .encode(state.lastScanDate)
             page["scan_total_count"] = .integer(state.candidates.count)
             return .object(page)

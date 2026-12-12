@@ -175,14 +175,31 @@ extension AppFeature {
     }
 
     func finishScheduledCleanup(state: inout State, report: CleanupReport) -> EffectOf<Self> {
-        let paths = Set(report.items.filter(\.succeeded).map { $0.candidate.url.standardizedFileURL.path })
-        let stale = Set(state.candidates.filter { paths.contains($0.url.standardizedFileURL.path) }.map(\.id))
-        state.candidates.removeAll { stale.contains($0.id) }
-        state.selection.subtract(stale)
-        for id in stale { state.recommendations[id] = nil }
+        state.invalidateScheduledEstimates(report)
         let summary = report.failures.isEmpty && report.loggingError == nil ? state.statusMessage :
             "Cleanup finished with errors. See History for details."
         finishScheduleAttempt(state: &state, message: summary)
         return .none
+    }
+}
+
+extension AppFeature.State {
+    /// A schedule targets a folder, while the review can contain an enclosing estimate
+    /// or individual build outputs below it. An error may follow partial removal.
+    mutating func invalidateScheduledEstimates(_ report: CleanupReport) {
+        let targets = report.items.map(\.candidate)
+        guard !targets.isEmpty else { return }
+        let stale = candidates.filter { candidate in
+            targets.contains { target in
+                if candidate.identity.device != 0 && candidate.identity == target.identity { return true }
+                let a = CleanupPath.fileURL(candidate.url).path.precomposedStringWithCanonicalMapping.lowercased()
+                let b = CleanupPath.fileURL(target.url).path.precomposedStringWithCanonicalMapping.lowercased()
+                return a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+            }
+        }
+        guard !stale.isEmpty else { return }
+        removeCandidates(Set(stale.map(\.id)))
+        recommendationSummary = ""
+        scanAffectedBySchedule = true
     }
 }
