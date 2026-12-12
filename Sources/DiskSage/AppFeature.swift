@@ -27,6 +27,7 @@ struct AppFeature {
         var recentActivity: [CleanupRunSummary] = []
         var activityError: String?
         var lastScanDate: Date?
+        var scanAffectedBySchedule = false
         var cleanupFailures: [CleanupItemResult] = []
         var cleanupRemovedEntryCount = 0
         var cleanupCompletedCount = 0

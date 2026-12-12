@@ -12,6 +12,8 @@ struct CacheReviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             ReviewHeader(model: model)
+            ScanFreshnessView(model: model)
+                .padding(.horizontal, 18)
             ReviewFilterBar(query: $query, risk: $riskFilter, category: $categoryFilter, sort: $sortOrder,
                 visibleCount: visibleCandidates.count,
                 visibleBytes: visibleCandidates.reduce(0) { $0 + $1.size },
@@ -117,7 +119,10 @@ struct CacheReviewView: View {
             }
         }
         .overlay {
-            if model.candidates.isEmpty && !model.scanWarnings.isEmpty && !model.isScanning && !model.isCleaningCaches {
+            if model.candidates.isEmpty && model.scanAffectedBySchedule && !model.isScanning && !model.isCleaningCaches {
+                ContentUnavailableView("Estimates need updating", systemImage: "arrow.clockwise",
+                    description: Text("Scan again to check what remains after scheduled cleanup."))
+            } else if model.candidates.isEmpty && !model.scanWarnings.isEmpty && !model.isScanning && !model.isCleaningCaches {
                 ContentUnavailableView("Scan incomplete", systemImage: "exclamationmark.triangle",
                     description: Text("See the scan warnings above for folders that weren’t fully checked."))
             } else if visibleCandidates.isEmpty {

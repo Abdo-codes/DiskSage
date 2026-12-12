@@ -17,6 +17,7 @@ extension AppFeature {
             state.recommendationSummary = ""
             if let available { state.freeSpaceBytes = available }
             state.lastScanDate = now
+            state.scanAffectedBySchedule = false
             state.dashboardRevision += 1
             state.apply(dashboard)
             state.operation = .idle

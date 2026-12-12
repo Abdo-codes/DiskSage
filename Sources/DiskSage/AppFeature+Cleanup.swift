@@ -122,7 +122,7 @@ extension AppFeature.State {
         statusMessage = CleanupOutcome(report: report).title
     }
 
-    private mutating func removeCandidates(_ ids: Set<UUID>) {
+    mutating func removeCandidates(_ ids: Set<UUID>) {
         candidates.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
         for id in ids { recommendations[id] = nil }

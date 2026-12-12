@@ -71,7 +71,7 @@ private struct DashboardContent: View {
             Divider()
             CleanupOverviewCard(breakdown: CleanupBreakdown(candidates: model.candidates),
                                 count: model.candidates.count, scanning: model.isScanning, hasScanned: model.lastScanDate != nil,
-                                hasWarnings: !model.scanWarnings.isEmpty)
+                                hasWarnings: !model.scanWarnings.isEmpty, affectedBySchedule: model.scanAffectedBySchedule)
             DashboardActions(model: model, openReview: openReview)
             if let error = model.errorMessage {
                 DashboardWarning(message: "\(error)", maximumLines: 3)
@@ -91,6 +91,7 @@ private struct DashboardActions: View {
     var body: some View {
         let presentation = model.dashboardPresentation
         VStack(alignment: .leading, spacing: 8) {
+            ScanFreshnessView(model: model)
             if AppDistribution.isMacAppStore && authorizedFolderCount == 0 {
                 Button {
                     NotificationCenter.default.post(name: .diskSageOpenWindow, object: "folders")
