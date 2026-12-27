@@ -16,7 +16,7 @@ struct WorktreeConfirmationView: View {
             } else {
                 Text("Selected folders: \(preview.items.count) · \(preview.estimatedBytes.diskSize) estimated")
                     .font(.title3).monospacedDigit()
-                Text("Your repository’s branches and committed work stay. The selected checkout folders and their generated caches are deleted.")
+                Text("The selected checkout folders and everything inside them will be deleted. Branches in the main repository stay.")
                 if !preview.requiresExtraAcknowledgement {
                     Label("No unsaved source or unretained work found.", systemImage: "checkmark.shield").foregroundStyle(.secondary)
                 }
@@ -26,9 +26,9 @@ struct WorktreeConfirmationView: View {
             }
             WorktreeConfirmationItems(items: preview.items, protection: protection)
             if !protection && preview.requiresExtraAcknowledgement {
-                Label("Some local files or recovery data may be lost permanently. Review the details above.", systemImage: "exclamationmark.triangle")
+                Label("Review all selected folders. Local files and recovery data may be lost permanently.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
-                Toggle("Also delete the unsaved files and private data shown above.", isOn: $acknowledgeLoss)
+                Toggle("Delete all folder contents, including unsaved and ignored files, and any local Git data at risk.", isOn: $acknowledgeLoss)
             }
             if !protection {
                 Text("Close editors and builds using these folders. DiskSage rechecks the exact files, branches and known activity before deleting.")
@@ -61,9 +61,6 @@ private struct WorktreeConfirmationItems: View {
                             Text(item.estimatedBytes.diskSize).monospacedDigit().foregroundStyle(.secondary)
                         }
                         Text(item.worktree.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                        if !protection && !item.isDisposable {
-                            ForEach(Array(Set(item.cleanupConcerns ?? [])).sorted(), id: \.self) { concern in Text(concern).font(.callout).foregroundStyle(.orange) }
-                        }
                         DisclosureGroup("Details") {
                             if let branch = item.worktree.branch { Text("Keep \(branch)").font(.caption.monospaced()).textSelection(.enabled) }
                             Text("HEAD \(item.worktree.head)").font(.caption.monospaced()).textSelection(.enabled)
@@ -74,10 +71,78 @@ private struct WorktreeConfirmationItems: View {
                                 Text("Generated caches and temporary agent markers are included. Branches remain in the main repository.").font(.caption).foregroundStyle(.secondary)
                             }
                         }
+                        if !protection && !item.isDisposable {
+                            ForEach(Array(Set(item.cleanupConcerns ?? [])).sorted(), id: \.self) { concern in Text(concern).font(.callout).foregroundStyle(.orange) }
+                            ForEach(Array(item.discardReasons.enumerated()), id: \.offset) { _, reason in
+                                Text(verbatim: reason).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                            }
+                            WorktreeLossPaths(item: item)
+                        }
                     }
                     Divider()
                 }
             }
-        }.frame(minHeight: 100, maxHeight: 280)
+        }.frame(minHeight: 100, idealHeight: 280, maxHeight: 280)
+    }
+}
+
+/// Keep local paths visible without opening Details. Only long lists of generated
+/// output are shortened, so one build cache cannot bury the next checkout.
+private struct WorktreeLossPaths: View {
+    let item: WorktreeInspection
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            group("Staged", paths: item.staged)
+            group("Modified", paths: item.modified)
+            group("Conflicted", paths: item.conflicted)
+            localFilesFirst("Untracked paths", item.untracked)
+            if let files = item.ignoredFiles, !files.isEmpty {
+                localFilesFirst("Ignored", files.lazy.map(\.path))
+            } else if item.hasIgnoredFiles {
+                localFilesFirst("Ignored paths", item.ignored)
+                Text("Individual ignored files may be missing from this list.").font(.caption).foregroundStyle(.orange)
+            }
+            if item.untracked.contains(where: { $0.hasSuffix("/") }) ||
+                (item.ignoredFiles?.isEmpty != false && item.ignored.contains(where: { $0.hasSuffix("/") })) {
+                Text("Each folder path includes everything inside it.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func localFilesFirst(_ title: String, _ paths: some Sequence<String>) -> some View {
+        let grouped = Dictionary(grouping: paths, by: WorktreeValuePolicy.isGenerated)
+        return group(title, paths: grouped[false] ?? [], generated: grouped[true] ?? [])
+    }
+
+    @ViewBuilder
+    private func group(_ title: String, paths: [String], generated: [String] = []) -> some View {
+        let count = paths.count + generated.count
+        if count > 0 {
+            let visible = generated.count > 3 ? 1 : generated.count
+            HStack(alignment: .top, spacing: 12) {
+                Text("\(title) (\(count))")
+                    .font(.callout.weight(.medium)).monospacedDigit()
+                    .frame(width: 132, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    pathList(paths[...])
+                    pathList(generated.prefix(visible))
+                    if generated.count > visible {
+                        DisclosureGroup("\(generated.count - visible) more generated paths") {
+                            pathList(generated.dropFirst(visible))
+                        }.font(.callout)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pathList(_ paths: ArraySlice<String>) -> some View {
+        LazyVStack(alignment: .leading, spacing: 3) {
+            ForEach(paths.indices, id: \.self) { index in
+                Text(verbatim: paths[index]).font(.callout.monospaced())
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+        }
     }
 }

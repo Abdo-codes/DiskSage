@@ -5,6 +5,15 @@ struct ManagementApprovalView: View {
     let approve: () -> Void
     let reject: () -> Void
 
+    private var approvalTitle: LocalizedStringKey {
+        if let schedule = request.schedule {
+            return schedule.isEnabled ? "Authorize scheduled cleanup" : "Save paused schedule"
+        }
+        if request.previousSettings != nil { return "Apply settings" }
+        if request.projectCacheRulesUpdate != nil { return "Update cache rules" }
+        return "Allow metadata sharing"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Label(request.title, systemImage: "hand.raised")
@@ -19,7 +28,7 @@ struct ManagementApprovalView: View {
             HStack {
                 Spacer()
                 Button("Decline", role: .cancel, action: reject).keyboardShortcut(.cancelAction)
-                Button("Approve change", action: approve).buttonStyle(.borderedProminent)
+                Button(approvalTitle, action: approve).buttonStyle(.borderedProminent)
             }
         }
         .padding(24)
