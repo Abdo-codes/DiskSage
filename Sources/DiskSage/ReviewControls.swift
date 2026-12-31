@@ -125,7 +125,7 @@ struct ReviewFooter: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(model.selectedCandidates.count) selected · \(model.selectedBytes.diskSize)").fontWeight(.medium)
                 if hiddenCount > 0 {
-                    Text("\(hiddenCount) selected item(s) are hidden by the filters.").font(.caption).foregroundStyle(.secondary)
+                    Text(CleanupItemText.hidden(hiddenCount)).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Sizes are estimates. Review before deleting.").font(.caption).foregroundStyle(.secondary)
                 }

@@ -21,12 +21,13 @@ struct DeletionConfirmationView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label(
-                AppDistribution.movesDeletedItemsToTrash
-                    ? "Move \(request.candidates.count) item(s) to Trash?"
-                    : "Permanently delete \(request.candidates.count) item(s)?",
-                systemImage: "trash"
-            )
+            Label {
+                Text(CleanupItemText.confirmation(
+                    request.candidates.count, toTrash: AppDistribution.movesDeletedItemsToTrash
+                ))
+            } icon: {
+                Image(systemName: "trash")
+            }
             .font(.title2.weight(.semibold))
             if request.trigger == .agent {
                 Label("Requested by a connected agent", systemImage: "sparkles")
@@ -34,8 +35,8 @@ struct DeletionConfirmationView: View {
             }
             Text(
                 AppDistribution.movesDeletedItemsToTrash
-                    ? "Estimated size: \(request.estimatedBytes.diskSize). Items will be moved to the Trash so you can recover them if needed."
-                    : "Estimated size: \(request.estimatedBytes.diskSize). These items will not go to the Trash and cannot be undone."
+                    ? "Estimated size \(request.estimatedBytes.diskSize). You can recover the selection from the Trash."
+                    : "Estimated size \(request.estimatedBytes.diskSize). This action skips the Trash and cannot be undone."
             )
             if request.candidates.contains(where: { $0.risk == .high }) {
                 Label("Sensitive data is selected, such as archives or simulator data. Review every path before continuing.",
@@ -46,7 +47,7 @@ struct DeletionConfirmationView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(request.candidates) { candidate in
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("\(candidate.name) · \(candidate.size.diskSize)").fontWeight(.medium)
+                            Text("\(candidate.name) · \(candidate.size.diskSize) · \(candidate.risk.title)").fontWeight(.medium)
                             Text(candidate.url.path).font(.caption).foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                             Text(candidate.reason).font(.callout)

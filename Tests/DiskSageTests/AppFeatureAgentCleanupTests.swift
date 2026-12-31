@@ -93,7 +93,7 @@ struct AppFeatureAgentCleanupTests {
         await store.receive(.cleanupFinished(FeatureTestSupport.id(2), report, DashboardSnapshot())) {
             $0.operation = .idle; $0.operationID = nil; $0.candidates = [high]; $0.cleanupReport = report
             $0.freeSpaceBytes = 200; $0.lastRecoveredBytes = 100; $0.cleanupRemovedEntryCount = 3; $0.dashboardRevision = 2
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
             $0.activeAgentToolJobID = nil; $0.agentToolJobs[jobID] = job
         }
         await store.finish()

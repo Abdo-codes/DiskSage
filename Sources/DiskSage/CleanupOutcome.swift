@@ -7,6 +7,9 @@ struct CleanupOutcome {
         let removed = report.items.filter(\.succeeded).count
         if report.loggingError != nil { return "Cleanup stopped; see details below" }
         if !report.failures.isEmpty { return "Cleanup finished: \(removed) deleted, \(report.failures.count) failed" }
-        return "Deleted \(removed) item(s) · \(report.estimatedRemovedBytes.diskSize) estimated"
+        return String(localized: CleanupItemText.success(
+            removed, estimatedSize: report.estimatedRemovedBytes.diskSize,
+            toTrash: AppDistribution.movesDeletedItemsToTrash
+        ))
     }
 }

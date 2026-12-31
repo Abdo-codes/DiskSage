@@ -53,7 +53,7 @@ struct AutomaticCleanupResponsivenessTests {
         await store.receive(.cleanupFinished(FeatureTestSupport.id(2), report, DashboardSnapshot())) {
             $0.operation = .idle; $0.operationID = nil; $0.candidates = [sensitive]; $0.cleanupReport = report
             $0.freeSpaceBytes = Self.highSpace; $0.lastRecoveredBytes = Self.highSpace - Self.lowSpace; $0.dashboardRevision = 3
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
             $0.lastAutomaticCleanup = FeatureTestSupport.epoch; $0.automaticCleanupSummary = $0.statusMessage
         }
         await store.send(.stopMonitoring) { $0.isMonitoring = false; $0.lastAutomaticCheckReason = nil }

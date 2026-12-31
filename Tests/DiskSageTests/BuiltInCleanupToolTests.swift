@@ -51,7 +51,7 @@ struct AppFeatureBuiltInCleanupTests {
             $0.operation = .idle; $0.operationID = nil; $0.candidates = [high]; $0.selection = []
             $0.cleanupReport = report; $0.lastRecoveredBytes = 100; $0.freeSpaceBytes = 200; $0.dashboardRevision = 2
             $0.activeAgentToolJobID = nil; $0.agentToolJobs[jobID] = job
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
         }
         await store.finish()
     }
