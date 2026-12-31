@@ -111,7 +111,7 @@ struct AppFeatureCleanupTests {
         updates.continuation.finish()
         await store.receive(.cleanupFinished(FeatureTestSupport.id(0), report, DashboardSnapshot())) {
             $0.operation = .idle; $0.operationID = nil; $0.cleanupActiveItems = [:]; $0.cleanupReport = report
-            $0.dashboardRevision = 1; $0.statusMessage = "Deleted 0 item(s) · \(Int64(0).diskSize) estimated"
+            $0.dashboardRevision = 1; $0.statusMessage = "Deleted 0 items · \(Int64(0).diskSize) estimated"
         }
         await store.finish()
     }

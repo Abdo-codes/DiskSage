@@ -56,7 +56,7 @@ struct AppFeatureMonitoringRaceTests {
         await store.receive(.cleanupFinished(FeatureTestSupport.id(0), report, DashboardSnapshot())) {
             $0.operation = .idle; $0.operationID = nil; $0.candidates = []; $0.selection = []; $0.cleanupReport = report
             $0.freeSpaceBytes = 200; $0.lastRecoveredBytes = 100; $0.dashboardRevision = 1
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
         }
         capacity.continuation.yield(100)
         let skipped = "Skipped because another operation is active or user activity changed."

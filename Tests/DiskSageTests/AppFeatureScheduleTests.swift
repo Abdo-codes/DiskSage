@@ -59,7 +59,7 @@ struct AppFeatureScheduleTests {
         await store.receive(.cleanupFinished(FeatureTestSupport.id(1), report, DashboardSnapshot())) {
             $0.cleanupReport = report; $0.lastRecoveredBytes = 100; $0.freeSpaceBytes = 200
             $0.dashboardRevision = 1; $0.operation = .idle; $0.operationID = nil; $0.activeSchedule = nil
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
             $0.schedules[0].lastResult = $0.statusMessage
             if frequency == .once { $0.schedules[0].isEnabled = false }
         }

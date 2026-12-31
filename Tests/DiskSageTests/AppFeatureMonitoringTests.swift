@@ -74,7 +74,7 @@ struct AppFeatureMonitoringTests {
         await store.receive(.cleanupFinished(FeatureTestSupport.id(1), report, DashboardSnapshot())) {
             $0.operation = .idle; $0.operationID = nil; $0.candidates = [high]; $0.cleanupReport = report
             $0.freeSpaceBytes = 200; $0.lastRecoveredBytes = 100; $0.dashboardRevision = 2
-            $0.statusMessage = "Deleted 1 item(s) · \(Int64(4096).diskSize) estimated"
+            $0.statusMessage = "Deleted 1 item · \(Int64(4096).diskSize) estimated"
             $0.lastAutomaticCleanup = FeatureTestSupport.epoch; $0.automaticCleanupSummary = $0.statusMessage
         }
         #expect(checks.value.first?.message?.contains("starting a scan") == true)
